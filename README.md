@@ -418,3 +418,11 @@ npm run build
 ## 📜 License & Compliance
 
 Project ChronoFact is released under the **MIT License**. Compliant with Model Context Protocol (MCP) specifications and modern agentic engineering standards.
+---
+
+## Live Telemetry Lab & Infinity Tech Stack Ecosystem
+
+- **ChronoFact Interactive Telemetry Lab & Benchmarks:** [https://infinitytechstack.uk/chronofact](https://infinitytechstack.uk/chronofact)
+- **Companion Anti-Sycophancy Gateway (Project SPINE):** [https://infinitytechstack.uk/spine](https://infinitytechstack.uk/spine)
+- **Free MCP Academy (2026-07-28 Spec):** [https://infinitytechstack.uk/mcp](https://infinitytechstack.uk/mcp)
+- **Full Systems Portfolio:** [https://infinitytechstack.uk/consulting](https://infinitytechstack.uk/consulting)
