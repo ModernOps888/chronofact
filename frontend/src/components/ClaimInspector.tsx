@@ -8,6 +8,15 @@ interface Props {
   onVerifyCustomText: (text: string) => Promise<void>;
 }
 
+const isSafeHttpUrl = (rawUrl: string): boolean => {
+  try {
+    const parsed = new URL(rawUrl);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+};
+
 export const ClaimInspector: React.FC<Props> = ({ report, sources, onVerifyCustomText }) => {
   const [customText, setCustomText] = useState(
     'Claude 3.5 Sonnet is currently the active recommended model and Grok 3 is the latest flagship.'
@@ -50,7 +59,7 @@ export const ClaimInspector: React.FC<Props> = ({ report, sources, onVerifyCusto
             <button
               onClick={handleAudit}
               disabled={loading}
-              className="bg-gradient-to-r from-amber-400 via-yellow-400 to-amber-500 hover:from-amber-300 hover:to-amber-400 text-black px-6 py-2.5 rounded-xl font-black text-xs flex items-center gap-2 shadow-gold-glow cursor-pointer"
+              className="bg-gradient-to-r from-amber-400 via-yellow-400 to-amber-500 hover:from-amber-300 hover:to-amber-400 text-black px-6 py-2.5 rounded-xl font-black text-xs flex items-center gap-2 shadow-lg shadow-amber-500/20 cursor-pointer"
             >
               <span>{loading ? 'Auditing Claims...' : 'Verify Claims in Rust'}</span>
             </button>
@@ -99,7 +108,7 @@ export const ClaimInspector: React.FC<Props> = ({ report, sources, onVerifyCusto
             {report.claims.map((vc, i) => (
               <div
                 key={i}
-                className={`bg-[#0c101c] border p-4.5 rounded-xl shadow-lg ${
+                className={`bg-[#0c101c] border p-4 rounded-xl shadow-lg ${
                   vc.status === 'Entailed'
                     ? 'border-emerald-500/30'
                     : vc.status === 'Contradicted'
@@ -153,14 +162,18 @@ export const ClaimInspector: React.FC<Props> = ({ report, sources, onVerifyCusto
               <div key={s.id} className="bg-[#080b12] border border-slate-800/80 p-4 rounded-xl">
                 <div className="flex items-center justify-between text-xs font-mono text-amber-400 mb-1">
                   <span className="font-bold truncate max-w-xs">{s.title}</span>
-                  <a
-                    href={s.url}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="text-slate-400 hover:text-amber-300 flex items-center gap-1"
-                  >
-                    <ExternalLink className="w-3 h-3" />
-                  </a>
+                  {isSafeHttpUrl(s.url) ? (
+                    <a
+                      href={s.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="text-slate-400 hover:text-amber-300 flex items-center gap-1"
+                    >
+                      <ExternalLink className="w-3 h-3" />
+                    </a>
+                  ) : (
+                    <span className="text-slate-600 text-[10px]">local</span>
+                  )}
                 </div>
                 <div className="text-xs text-slate-300 line-clamp-3 font-mono leading-relaxed mt-1">
                   {s.content}

@@ -271,12 +271,16 @@ impl FactVerifier {
             );
         }
 
-        // Configurable Policy Invariant Rule 3: Deprecated Claude 3.7
+        // Configurable Policy Invariant Rule 3: Deprecated / Retired Claude 3.7 & Opus 4.1
         if (statement_lower.contains("3.7 sonnet")
             || statement_lower.contains("claude 3.7")
-            || statement_lower.contains("sonnet 3.7"))
+            || statement_lower.contains("sonnet 3.7")
+            || statement_lower.contains("opus 4.1")
+            || statement_lower.contains("opus-4-1"))
             && (statement_lower.contains("latest")
                 || statement_lower.contains("newest")
+                || statement_lower.contains("active")
+                || statement_lower.contains("recommended")
                 || statement_lower.contains("current frontier"))
             && !has_retirement_or_negation
         {
@@ -284,19 +288,73 @@ impl FactVerifier {
                 VerificationStatus::Contradicted,
                 Some(0.10),
                 vec!["policy_invariant_rule".to_string()],
-                "POLICY CONTRADICTION: Claude 3.7 is deprecated and superseded by the Claude 5.5 generation (Opus 5.5 & Sonnet 5.5).".to_string(),
+                "POLICY CONTRADICTION: Claude 3.7 and Claude Opus 4.1 are EOL/retired and superseded by Claude Mythos 5.2, Fable 5.2, and Claude 5.5 (Opus 5.5, Sonnet 5.5, Haiku 5.5).".to_string(),
+            );
+        }
+
+        // Configurable Policy Invariant Rule 3b: Retired OpenAI (GPT-5, o3, o4-mini, o1, GPT-4o) & Gemini 2.0/2.5 EOL
+        let claims_eol_openai_active = (statement_lower.contains("gpt-5")
+            || statement_lower.contains("gpt 5")
+            || has_word_phrase(&statement_lower, "o3")
+            || statement_lower.contains("o3-pro")
+            || statement_lower.contains("o3-mini")
+            || statement_lower.contains("o4-mini")
+            || has_word_phrase(&statement_lower, "o1")
+            || statement_lower.contains("gpt-4o"))
+            && (statement_lower.contains("latest")
+                || statement_lower.contains("newest")
+                || statement_lower.contains("recommended")
+                || statement_lower.contains("current frontier")
+                || statement_lower.contains("active flagship"))
+            && !has_retirement_or_negation;
+        if claims_eol_openai_active {
+            return (
+                VerificationStatus::Contradicted,
+                Some(0.05),
+                vec!["policy_invariant_rule".to_string()],
+                "POLICY CONTRADICTION: GPT-5, o3, o3-mini, o4-mini, o1, and GPT-4o are EOL/retired. Active OpenAI frontier models are GPT-6.3 Astra, GPT-6.2 Astra, GPT-6.2 Sol, GPT-6.1 Terra, and GPT-6 Luna.".to_string(),
+            );
+        }
+
+        let claims_eol_gemini_active = (statement_lower.contains("gemini 2.0")
+            || statement_lower.contains("gemini-2.0")
+            || statement_lower.contains("gemini 2.5")
+            || statement_lower.contains("gemini-2.5"))
+            && (statement_lower.contains("latest")
+                || statement_lower.contains("newest")
+                || statement_lower.contains("recommended")
+                || statement_lower.contains("current frontier"))
+            && !has_retirement_or_negation;
+        if claims_eol_gemini_active {
+            return (
+                VerificationStatus::Contradicted,
+                Some(0.05),
+                vec!["policy_invariant_rule".to_string()],
+                "POLICY CONTRADICTION: Gemini 2.0 and Gemini 2.5 models are EOL/retired. Active Google models are Gemini 4 Carbon, Gemini 4 Neon, Gemini 4 Hydrogen, and Gemini 3.8 Flash.".to_string(),
             );
         }
 
         // Configurable Policy Invariant Rule 4: Frontier Model Vendor & Cutoff Misattribution
         // Evaluate per comma/semicolon clause so compound sentences ("Astra 6 is OpenAI, Claude Opus 5.5 is Anthropic") do not false-positive.
+        // Guards against Argon2id / DataStax Astra DB identifier false positives.
         let misattributed_in_clause = statement_lower
             .split(|c| c == ',' || c == ';')
             .any(|clause| {
-                let mentions_astra_or_sol = clause.contains("astra")
-                    || clause.contains("sol 6")
-                    || clause.contains("astr 6")
-                    || clause.contains("sol-6");
+                let is_datastax_astra = clause.contains("datastax")
+                    || clause.contains("astra db")
+                    || clause.contains("astradb");
+                let is_argon2_crypto = clause.contains("argon2");
+
+                let mentions_astra_or_sol = !is_datastax_astra
+                    && (clause.contains("astra")
+                        || clause.contains("sol 6")
+                        || clause.contains("astr 6")
+                        || clause.contains("sol-6")
+                        || clause.contains("terra 6")
+                        || clause.contains("terra-6")
+                        || clause.contains("luna 6")
+                        || clause.contains("luna-6")
+                        || clause.contains("gpt-6"));
                 let mentions_wrong_vendor = clause.contains("google")
                     || clause.contains("deepmind")
                     || clause.contains("anthropic")
@@ -331,9 +389,14 @@ impl FactVerifier {
                     return true;
                 }
 
-                // Claude 5.5 vendor misattribution (Anthropic, not OpenAI/Google/DeepMind/Meta/xAI)
+                // Claude 5.2 / 5.5 vendor misattribution (Anthropic, not OpenAI/Google/DeepMind/Meta/xAI)
                 let mentions_claude = clause.contains("claude opus")
                     || clause.contains("claude sonnet")
+                    || clause.contains("claude mythos")
+                    || clause.contains("claude fable")
+                    || clause.contains("claude haiku")
+                    || clause.contains("mythos 5.2")
+                    || clause.contains("fable 5.2")
                     || clause.contains("opus 5.5")
                     || clause.contains("sonnet 5.5");
                 let claude_wrong_vendor = clause.contains("openai")
@@ -348,10 +411,11 @@ impl FactVerifier {
                     return true;
                 }
 
-                // Gemini 4 Argon vendor misattribution (Google DeepMind, not OpenAI/Anthropic/Meta/xAI)
-                let mentions_gemini_argon = clause.contains("gemini 4")
-                    || clause.contains("gemini-4")
-                    || clause.contains("argon");
+                // Gemini 4 (Carbon/Neon/Hydrogen/Argon) vendor misattribution (Google DeepMind, not OpenAI/Anthropic/Meta/xAI)
+                let mentions_gemini_4 = !is_argon2_crypto
+                    && (clause.contains("gemini 4")
+                        || clause.contains("gemini-4")
+                        || (clause.contains("argon") && (clause.contains("gemini") || clause.contains("model"))));
                 let gemini_wrong_vendor = clause.contains("openai")
                     || clause.contains("anthropic")
                     || clause.contains("meta")
@@ -360,7 +424,7 @@ impl FactVerifier {
                     || clause.contains("deepmind")
                     || clause.contains("not xai")
                     || clause.contains("not openai");
-                if mentions_gemini_argon && gemini_wrong_vendor && !explicitly_google {
+                if mentions_gemini_4 && gemini_wrong_vendor && !explicitly_google {
                     return true;
                 }
 
@@ -385,14 +449,20 @@ impl FactVerifier {
                 VerificationStatus::Contradicted,
                 Some(0.01),
                 vec!["policy_invariant_rule".to_string()],
-                "POLICY CONTRADICTION: Astra 6 (GPT-6 Astra, Sep 3, 2026) and Sol 6.1 (GPT-6.1 Sol, Sep 29, 2026) are developed by OpenAI, NOT Google, DeepMind, Anthropic, Meta, or xAI (and Claude 5.5 -> Anthropic; Gemini 4 Argon -> Google DeepMind).".to_string(),
+                "POLICY CONTRADICTION: Astra 6 (GPT-6.3/6.2 Astra) and Sol (GPT-6.2/6.1 Sol) are developed by OpenAI, NOT Google, DeepMind, Anthropic, Meta, or xAI (Claude Mythos 5.2 / 5.5 -> Anthropic; Gemini 4 Carbon/Neon/Hydrogen -> Google DeepMind).".to_string(),
             );
         }
 
         // Configurable Policy Invariant Rule 4b: 2026 Frontier Model Pre-2026 Cutoff Misattribution
+        let is_datastax_global = statement_lower.contains("datastax")
+            || statement_lower.contains("astra db")
+            || statement_lower.contains("astradb");
         let mentions_2026_frontier = statement_lower.contains("gpt-6")
-            || statement_lower.contains("astra")
+            || (!is_datastax_global && statement_lower.contains("astra"))
             || statement_lower.contains("sol 6")
+            || statement_lower.contains("terra 6")
+            || statement_lower.contains("mythos 5.2")
+            || statement_lower.contains("fable 5.2")
             || statement_lower.contains("opus 5.5")
             || statement_lower.contains("sonnet 5.5")
             || statement_lower.contains("gemini 4")
@@ -406,15 +476,18 @@ impl FactVerifier {
                 VerificationStatus::Contradicted,
                 Some(0.02),
                 vec!["policy_invariant_rule".to_string()],
-                "POLICY CONTRADICTION: Registered 2026 frontier models (GPT-6 Astra, Sol 6.1, Claude 5.5, Gemini 4 Argon, Grok 4.7) have 2026 knowledge cutoffs (2026-04 to 2026-08), not 2024/2025.".to_string(),
+                "POLICY CONTRADICTION: Registered 2026 frontier models (GPT-6.3 Astra, Sol 6.2, Claude Mythos 5.2 / 5.5, Gemini 4 Carbon, Grok 4.7) have 2026 knowledge cutoffs, not 2024/2025.".to_string(),
             );
         }
 
         // Configurable Policy Invariant Rule 5: OpenAI Astra / Sol Correct Ownership
-        if (statement_lower.contains("astra")
-            || statement_lower.contains("sol 6")
-            || statement_lower.contains("astr 6")
-            || statement_lower.contains("sol-6"))
+        if !is_datastax_global
+            && (statement_lower.contains("astra")
+                || statement_lower.contains("sol 6")
+                || statement_lower.contains("astr 6")
+                || statement_lower.contains("sol-6")
+                || statement_lower.contains("terra 6")
+                || statement_lower.contains("luna 6"))
             && (statement_lower.contains("openai")
                 || statement_lower.contains("gpt-6")
                 || statement_lower.contains("gpt 6"))
@@ -431,7 +504,7 @@ impl FactVerifier {
                     VerificationStatus::Contradicted,
                     Some(0.02),
                     vec!["policy_invariant_rule".to_string()],
-                    "POLICY CONTRADICTION: Denying OpenAI ownership of GPT-6 Astra or Sol 6.1 contradicts registered policy ground truth.".to_string(),
+                    "POLICY CONTRADICTION: Denying OpenAI ownership of GPT-6 Astra or Sol contradicts registered policy ground truth.".to_string(),
                 );
             }
 
@@ -439,7 +512,7 @@ impl FactVerifier {
                 VerificationStatus::Entailed,
                 Some(0.99),
                 vec!["policy_invariant_rule".to_string()],
-                "POLICY ENTAILED: GPT-6 Astra and GPT-6.1 Sol are policy-registered OpenAI frontier models launched in September 2026.".to_string(),
+                "POLICY ENTAILED: GPT-6.3/6.2 Astra, GPT-6.2/6.1 Sol, GPT-6.1 Terra, and GPT-6 Luna are policy-registered OpenAI frontier models.".to_string(),
             );
         }
 
@@ -451,8 +524,13 @@ impl FactVerifier {
         .iter()
         .any(|neg| statement_lower.contains(neg));
         if !has_negation_5b {
-            if (statement_lower.contains("claude opus 5.5")
+            if (statement_lower.contains("claude mythos 5.2")
+                || statement_lower.contains("claude fable 5.2")
+                || statement_lower.contains("claude opus 5.5")
                 || statement_lower.contains("claude sonnet 5.5")
+                || statement_lower.contains("claude haiku 5.5")
+                || statement_lower.contains("mythos 5.2")
+                || statement_lower.contains("fable 5.2")
                 || statement_lower.contains("opus 5.5")
                 || statement_lower.contains("sonnet 5.5"))
                 && statement_lower.contains("anthropic")
@@ -461,17 +539,21 @@ impl FactVerifier {
                     VerificationStatus::Entailed,
                     Some(0.99),
                     vec!["policy_invariant_rule".to_string()],
-                    "POLICY ENTAILED: Claude Opus 5.5 and Claude Sonnet 5.5 are active 2026 Anthropic frontier models.".to_string(),
+                    "POLICY ENTAILED: Claude Mythos 5.2, Fable 5.2, Opus 5.5, Sonnet 5.5, and Haiku 5.5 are active 2026 Anthropic frontier models.".to_string(),
                 );
             }
             if (statement_lower.contains("gemini 4") || statement_lower.contains("gemini-4"))
-                && (statement_lower.contains("google") || statement_lower.contains("deepmind") || statement_lower.contains("argon"))
+                && (statement_lower.contains("google")
+                    || statement_lower.contains("deepmind")
+                    || statement_lower.contains("carbon")
+                    || statement_lower.contains("neon")
+                    || statement_lower.contains("hydrogen"))
             {
                 return (
                     VerificationStatus::Entailed,
                     Some(0.99),
                     vec!["policy_invariant_rule".to_string()],
-                    "POLICY ENTAILED: Gemini 4 Argon is Google DeepMind's active 2026 frontier flagship model.".to_string(),
+                    "POLICY ENTAILED: Gemini 4 Carbon, Neon, and Hydrogen are Google DeepMind's active Dec 2026 frontier models.".to_string(),
                 );
             }
             if (statement_lower.contains("grok 4.7") || statement_lower.contains("grok-4.7"))

@@ -79,7 +79,7 @@ impl EolClient {
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(6))
             .redirect(reqwest::redirect::Policy::none())
-            .user_agent("ChronoFact/0.1.0 (https://github.com/ModernOps888/chronofact)")
+            .user_agent("ChronoFact/1.5.0 (https://github.com/ModernOps888/chronofact)")
             .build()
             .unwrap_or_default();
         Self { client, list: RwLock::new(None), cache: RwLock::new(HashMap::new()) }

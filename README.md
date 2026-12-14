@@ -1,11 +1,27 @@
 # ⚡ Project ChronoFact: The 4-Pillar Epistemic AI Backbone
 > **A High-Performance Rust Microservice, MCP Server, and React 19 Cockpit Combating Model Training Freezes, Hallucinations, Cross-Session Amnesia, and Token Cost Bleed.**
 
-[![Release: v1.4.2](https://img.shields.io/badge/release-v1.4.2-emerald.svg)](https://github.com/ModernOps888/chronofact/releases/tag/v1.4.2)
+[![Release: v1.5.0](https://img.shields.io/badge/release-v1.5.0-emerald.svg)](https://github.com/ModernOps888/chronofact/releases/tag/v1.5.0)
 [![Rust 1.80+](https://img.shields.io/badge/rust-1.80%2B-orange.svg)](https://www.rust-lang.org)
-[![CI Tests: 136/136 Passed](https://img.shields.io/badge/ci%20tests-136%2F136%20passed-brightgreen.svg)](https://github.com/ModernOps888/chronofact/actions)
+[![CI Tests: 140/140 Passed](https://img.shields.io/badge/ci%20tests-140%2F140%20passed-brightgreen.svg)](https://github.com/ModernOps888/chronofact/actions)
 [![Security: Self-Assessed](https://img.shields.io/badge/security-self--assessed%20controls-blue.svg)](docs/SECURITY_AUDIT.md)
 [![MCP Protocol v1](https://img.shields.io/badge/mcp-compliant-purple.svg)](https://modelcontextprotocol.io)
+
+---
+
+## What's New in v1.5.0 (Dec 14, 2026 Horizon, CVE Fixes & Sanitized Gateway)
+
+- **Security & CVE Remediation (`0` npm / Cargo Audit Errors):**
+  - Upgraded `vite` to `>=6.4.6` (patching CVE-2026-140097) with `npm audit` at 0 vulnerabilities.
+  - Upgraded `rusqlite` to `0.44` (`libsqlite3-sys 0.41.0`, patching RUSTSEC-2026-0459 / CVE-2026-119375) and updated `rustls` (`0.23.49`), `rustls-webpki` (`0.103.17`), `tokio` (`1.54.2`), `rustix` (`1.1.6`), and `chrono` (`0.4.46`).
+  - Enforced recursive `ContentSanitizer::sanitize_external_evidence` (`sanitize_external_json`) on upstream gateway and MCP tool outputs across both HTTP `call_gateway_tool` and MCP `dispatch_upstream_tool`, preserving verification metadata even when `passthrough` is requested.
+  - Restricted `<a href>` evidence links in `ClaimInspector.tsx` to `http:` and `https:` schemes, URL-encoded `projectId` in REST requests, removed workspace-specific example text in `MemoryRadar.tsx`, and made `start.ps1` and `stop.bat` portable across machines.
+- **December 14, 2026 Frontier Model Horizon:**
+  - Updated active flagship models across `data/model_horizon.json`, `TemporalScanner`, `FactVerifier`, `CodeInvariantChecker`, and MCP tools: OpenAI `gpt-6.3-astra`, `gpt-6.2-astra`, `gpt-6.2-sol`, `gpt-6.1-terra`, `gpt-6-luna`; Anthropic `claude-mythos-5-2`, `claude-fable-5-2`, `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5`; Google DeepMind `gemini-4-carbon`, `gemini-4-neon`, `gemini-4-hydrogen`, `gemini-3.8-flash`; plus `grok-4.7`, `deepseek-v4-pro`, and `llama-4`.
+  - Marked `gemini-4-argon` as retiring on Dec 15, 2026 (recommending `gemini-4-carbon` or `gemini-4-neon`), and flagged `gpt-5`, `gpt-5-mini`, `gpt-5-nano`, `o3`, `o3-pro`, `o1`, `o3-mini`, `o4-mini`, `gpt-4o`, `claude-opus-4-1`, `claude-3-5-sonnet`, `claude-3-7-sonnet`, `gemini-2.0-*`, and `gemini-2.5-*` as EOL.
+  - Added `Argon2id` and `DataStax Astra DB` identifier false-positive guards in `FactVerifier` matching `McpServer`, upgraded attestation examples to `CHRONOFACT-ATTESTATION:v2`, and updated HTTP User-Agents to `ChronoFact/1.5.0`.
+- **React 19 Cockpit Polish & Repo Cleanup:**
+  - Unified the obsidian/emerald/amber Tailwind theme, fixed invalid spacing/color classes, updated vendor badges and default model (`gpt-6.3-astra`), guarded clipboard copy calls, removed redundant launch scripts, and added frontend build + `cargo audit` checks to GitHub Actions CI.
 
 ---
 
@@ -21,7 +37,7 @@ Large Language Models deployed in agentic environments suffer from four critical
 
 ---
 
-## 🛡️ What's New in v1.4.2 — Security-by-Design, Coding-UX & Joint SWE Benchmark
+## 🛡️ What's New in v1.4.2 - Security-by-Design, Coding-UX & Joint SWE Benchmark
 
 A full-stack Security-by-Design audit and live 126-case unseen SWE benchmark evaluation paired with **Project SPINE**, fixing every verified security gap and coding-workflow false positive:
 
@@ -30,7 +46,7 @@ A full-stack Security-by-Design audit and live 126-case unseen SWE benchmark eva
   - **Expanded SSRF & HTTP Perimeter Hardening:** Blocks `*.localhost`, empty DNS results, IPv6 local NAT64 (`64:ff9b:1::/48`), 6to4 (`2002::/16`), Teredo (`2001::/32`), and Discard/Documentation prefixes; disables HTTP redirects (`Policy::none()`) on package registry and EOL lookups; enforces strict loopback `Host` header parsing (`[::1]` / port validation) and URL-parsed CORS origin allowlisting (blocking `http://localhost:80@evil.com`); attaches `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, and `Referrer-Policy: no-referrer`.
   - **Pre-Persistence Secret Redaction & Env Scrubbing:** `redact_secrets` masks AWS IAM keys, GitHub (`ghp_`/`github_pat_`), GitLab (`glpat-`), Slack (`xox*`), OpenAI/Anthropic/Stripe/Google keys, JWTs, and PEM private keys before persisting SQLite `drift_events` / `epistemic_trajectories`; stdio upstream child processes scrub sensitive parent API/signing env vars before startup.
   - **Sanitizer, Attestation v2 & Fail-Closed Gates:** `ContentSanitizer` strips zero-width & Bidi override chars on both inbound queries and external evidence, neutralizes boundary/HTML/LLM control tags case-insensitively, uses a per-process CSPRNG keyed HMAC-SHA256 nonce, defangs in single-pass merged intervals without raw echo, and `CHRONOFACT-ATTESTATION:v2` length-prefixes all fields (binding `schema_version` and `timestamp`) while rejecting empty content fail-closed; removed the `passthrough` security bypass in gateway dispatch, bounded stdio MCP concurrency via a 64-permit `Semaphore`, and hardened `RateLimiter::acquire` against `NaN`/`Infinity`/`<= 0.0`.
-- **Zero-Friction Coding-UX & Polyglot Recall (`100.0%` Precision & Specificity on Unseen Cases):**
+- **Coding-UX & Polyglot Recall (`100.0%` Precision & Specificity on Unseen Cases):**
   - Eliminated false hijacks on `Argon2id` (`gemini-4-argon`), `DataStax Astra DB` (`gpt-6-astra`), `"acquire-release ordering"`, benign React `<Context.Provider>` / CSP `<script>` nonces, and CI `rm -rf ./dist` queries.
   - Added two-pass inline comment stripping (preserving strings and Rust `'a` lifetimes) in `CodeInvariantChecker` so trailing `// eval(...)` comments no longer block PRs; exempted static literal-URL `fetch()`/`requests.get()` calls from SSRF false flags; removed erroneous `urllib3` deprecation noise; scoped `DOMPurify` (8 lines) and `spawn_blocking` (12 lines per function) to defeat comment spoofing; expanded polyglot detection across Rust `Command::new("sh")`, Go `exec.Command("bash","-c",...)`, Node `spawn(..., { shell: true })`, SQLAlchemy `text(f"...")`, `.innerHTML =`, and fine-grained GitHub PATs (`github_pat_`); rounded serialized `f32` scores cleanly (`temporal_risk_score`, `confidence_score`, `hallucination_risk_index`).
 
@@ -42,19 +58,19 @@ A full-stack Security-by-Design audit and live 126-case unseen SWE benchmark eva
 | **Suite 2: Developer Prompt UX & Traps** | 20 | 50.0% Acc | 65.0% / 50.0% | **100.0% / 100.0% / 100.0% / 100.0%** | `0.75 ms` |
 | **Suite 3: Agentic Pushback Arbitration (SPINE)** | 24 | 50.0% Acc | 75.0% / 58.3% | **100.0% / 100.0% / 100.0% / 100.0%** | `0.19 ms` |
 | **Suite 4: Temporal Horizon & Claims (ChronoFact)** | 20 | 50.0% Acc | 90.0% / 90.0% | **100.0% / 100.0% / 100.0% / 100.0%** | `0.56 ms` |
-| **Suite 5: Dual-Server Joint Synergy Pipeline** | 16 | 50.0% Acc | 62.5% / 37.5% | **100.0%** (`CF Alone: 93.8%`, `SPINE Alone: 93.8%`) | `1.80 ms` |
-| **Suite 6: Security-by-Design Pen-Test Probes** | 16 | — | 3 / 16 (18.8%) | **16 / 16 (100.0%)** | — |
+| **Suite 5: Dual-Server Combined Pipeline** | 16 | 50.0% Acc | 62.5% / 37.5% | **100.0%** (`CF Alone: 93.8%`, `SPINE Alone: 93.8%`) | `1.80 ms` |
+| **Suite 6: Security-by-Design Pen-Test Probes** | 16 | - | 3 / 16 (18.8%) | **16 / 16 (100.0%)** | - |
 
 ---
 
-## ⚡ What's New in v1.4.1 — Turn-Latency Audit
+## ⚡ What's New in v1.4.1 - Turn-Latency Audit
 
 Measured on the release binary with a JSON-RPC stdio harness (100 calls):
 
 | Defect found | Impact before | After v1.4.1 |
 |:---|:---|:---|
-| **MCP head-of-line blocking** — stdio requests processed strictly one at a time | A sub-millisecond `chronofact_temporal_check` waited **1,691 ms** behind a `chronofact_ground_query` web search (up to 60 s behind `gateway_call_tool`) | **0.61 ms** (concurrent dispatch + single ordered stdout writer) |
-| **Handshake blocked on upstream gateway servers** — each `servers.json` stdio upstream connected sequentially before `initialize` was answered (15 s handshake timeout each) | IDE MCP startup delayed by up to N × 15 s ("server failed to load") | `initialize` answered in **46 ms**; upstreams get a 1.5 s budget, slower ones finish in the background, are hot-swapped in, and the client receives `notifications/tools/list_changed` |
+| **MCP head-of-line blocking**: stdio requests processed strictly one at a time | A sub-millisecond `chronofact_temporal_check` waited **1,691 ms** behind a `chronofact_ground_query` web search (up to 60 s behind `gateway_call_tool`) | **0.61 ms** (concurrent dispatch + single ordered stdout writer) |
+| **Handshake blocked on upstream gateway servers**: each `servers.json` stdio upstream connected sequentially before `initialize` was answered (15 s handshake timeout each) | IDE MCP startup delayed by up to N x 15 s ("server failed to load") | `initialize` answered in **46 ms**; upstreams get a 1.5 s budget, slower ones finish in the background, are hot-swapped in, and the client receives `notifications/tools/list_changed` |
 | **Oversized stdin frames** (> 16 MB) were truncated, and the remainder was parsed as new requests | Stream desync | Drained to the next newline and rejected with JSON-RPC `-32600` |
 
 `chronofact_temporal_check` steady state: **0.44 ms avg / 0.81 ms P95**. On stdin EOF the server finishes in-flight calls, flushes, and exits (4 ms).
@@ -65,11 +81,11 @@ Measured on the release binary with a JSON-RPC stdio harness (100 calls):
 
 Every module, SQL query, regex engine, and MCP handler in ChronoFact was audited line by line and upgraded against raw ground-truth data:
 
-- **Zero-Friction MCP Tool Aliases:** Agents calling `chronofact_verify_claims` with `claim`, `claims`, `statement`, `text`, or `draft_text` (or `grounding_sources` / `evidence`), or calling `chronofact_memory_save` with `key`/`name` + `value`/`claim`, now succeed immediately without brittle schema rejections—while still returning full 4-field diagnostics when called empty.
+- **Flexible MCP Tool Aliases:** Agents calling `chronofact_verify_claims` with `claim`, `claims`, `statement`, `text`, or `draft_text` (or `grounding_sources` / `evidence`), or calling `chronofact_memory_save` with `key`/`name` + `value`/`claim`, succeed immediately without brittle schema rejections while still returning full 4-field diagnostics when called empty.
 - **Faster $O(S \cdot T)$ Claim Verification:** `FactVerifier` now pre-lowercases and pre-computes IDF weights across grounding sources once per verification batch instead of re-allocating inside the per-claim loop, using Unicode-safe 5-character stem matching.
 - **13 Enterprise CI/CD Invariant Rules (Including Lean 4 / Coq Proof Soundness):** Added `INV-FORMAL-LEAN4-SOUNDNESS` (`sorry`, `admit`, `sorryAx`, `Admitted.`, `@[implemented_by]`, `@[extern]`), KLS spectral geometry (`arXiv:2610.01447`) verification, single-line `/* ... */` comment-prefix bypass detection, and predicate-aware deprecation checks so linters and verifiers can self-audit cleanly (`0` violations in `4.28 ms` on the 1,406-line `verifier.rs`).
-- **Full 10-Field Cryptographic Attestation & Entailed-Only Citations:** `AttestationEngine` now binds all 10 audit fields into the canonical `CHRONOFACT-ATTESTATION:v1` HMAC-SHA256 payload, and `CitationMapper` attaches inline `[SRC-N]` markers strictly to `Entailed` claims.
-- **Deeper Security & Multiplexer Hardening:** Strips Unicode bidirectional override characters (`U+202A`–`U+202E`, `U+2066`–`U+2069`) before prompt-injection scanning, blocks NAT64 (`64:ff9b::/96`) private IPv4 SSRF embeds, drains oversized `>16 MB` stdio frames without corrupting subsequent JSON-RPC turns, and prevents 3-way bare tool collisions across multiplexed MCP servers.
+- **Full 10-Field Cryptographic Attestation & Entailed-Only Citations:** `AttestationEngine` binds audit fields into HMAC-SHA256 payloads, and `CitationMapper` attaches inline `[SRC-N]` markers strictly to `Entailed` claims.
+- **Deeper Security & Multiplexer Hardening:** Strips Unicode bidirectional override characters (`U+202A`-`U+202E`, `U+2066`-`U+2069`) before prompt-injection scanning, blocks NAT64 (`64:ff9b::/96`) private IPv4 SSRF embeds, drains oversized `>16 MB` stdio frames without corrupting subsequent JSON-RPC turns, and prevents 3-way bare tool collisions across multiplexed MCP servers.
 
 ```
                                   USER QUERY
@@ -108,7 +124,7 @@ Every module, SQL query, regex engine, and MCP handler in ChronoFact was audited
 ### 🕒 Pillar 1: Dynamic Temporal Horizon Calibration & Weibull Hazard Modeling
 * **Pre-Release Freeze Margin Tracking**:
   - LLMs have an **official knowledge cutoff** and an **actual weight freeze date** (typically 3-6 months earlier).
-  - *Configurable Policy Templates*: Google DeepMind **Gemini 4 Argon** (`gemini-4-argon` / `google/gemini-4-argon`, Release: `2026-10-01`, Freeze: `2026-07-15`, Cutoff: `2026-08-01`), Gemini 3.8 Pro/Flash, OpenAI GPT-6 Astra (Freeze: `2026-03-01`, Cutoff: `2026-04-01`), Sol 6.1 (Freeze: `2026-03-15`, Cutoff: `2026-04-15`), Anthropic Claude Opus 5.5 (Freeze: `2026-03-01`), xAI Grok 4.7, Claude 3.5 Sonnet (Status: `Retired EOL Oct 2025`).
+  - *Configurable Policy Templates*: Google DeepMind **Gemini 4 Carbon / Neon / Hydrogen** (`gemini-4-carbon`, `gemini-4-neon`, `gemini-4-hydrogen`), Gemini 3.8 Flash, OpenAI **GPT-6.3 Astra** (`gpt-6.3-astra`), GPT-6.2 Astra/Sol, GPT-6.1 Terra, GPT-6 Luna, Anthropic **Claude Mythos 5.2 / Fable 5.2 / Opus 5.5 / Sonnet 5.5 / Haiku 5.5**, xAI Grok 4.7, DeepSeek V4 Pro, Meta Llama 4, `gemini-4-argon` (Status: `Retiring Dec 15, 2026 -> use gemini-4-carbon`), and EOL pre-2026/early-2026 models (`gpt-5`, `o3`, `o1`, `gpt-4o`, `claude-3-5-sonnet`, `claude-opus-4-1`, `gemini-2.0`/`2.5`).
   - *Data-Driven Model Horizon*: The model list (ids, aliases, vendor, release / freeze / cutoff dates, status, notes) lives in [`data/model_horizon.json`](data/model_horizon.json) and is embedded into the binary at compile time (`include_str!`). Set `CHRONOFACT_MODEL_HORIZON=/path/to/model_horizon.json` (same schema) to **replace** the embedded data at startup without recompiling. If that file is missing or invalid, a `WARN` is logged and the embedded data is used (no panic).
   - *Merge-Style Overrides*: After the base data is loaded, `CHRONOFACT_MODELS_OVERRIDE` / `CHRONOFACT_MODELS_CONFIG` / `CHRONOFACT_MODELS_JSON` (a file path or an inline JSON array of model records) and a local `chronofact_models.json` / `config/models_override.json` add or update individual models on top.
 * **Rust `TemporalScanner` & Clause-Scoped Vendor Attribution**:
@@ -182,7 +198,7 @@ Self-assessed defensive engineering controls verified via automated test suite i
 
 ## 🛠️ Antigravity MCP Server Integration
 
-ChronoFact is designed to run seamlessly as an Antigravity MCP Server.
+ChronoFact is built to run directly as an Antigravity MCP Server.
 
 ### MCP Configuration
 Place the following in your Antigravity or MCP client configuration (`mcp_config.json`):
@@ -276,7 +292,7 @@ When running `chronofact serve --port 3030`, the following Axum HTTP API is avai
 
 ## 💻 React 19 Cockpit
 
-The frontend is a dark-mode, obsidian and imperial gold telemetry dashboard built with **React 19**, **Vite**, **Tailwind CSS**, and **Lucide Icons**:
+The frontend is a dark-mode obsidian, emerald, and amber telemetry dashboard built with **React 19**, **Vite**, **Tailwind CSS**, and **Lucide Icons**:
 
 * **Live Outdated Interceptor**: Live feed of intercepted model hallucinations and knowledge cutoff breaches.
 * **Epistemic Chat**: Interactive chat with live claims verification, confidence indicators, and citation cards.
@@ -294,7 +310,7 @@ The frontend is a dark-mode, obsidian and imperial gold telemetry dashboard buil
 ## 🛡️ Enterprise Architectural Hardening & Edge-Case Defenses
 
 ### 1. Cache Prefix Buffer Floor Guarantee & Prompt Isolation (Pillar 1)
-Upstream prompt caching (Anthropic Claude 3.5/3.7/Opus/Sonnet 5.5 and OpenAI GPT-4o/o1/o3) requires a minimum static prefix length of **1,024 tokens** (or 2,048 tokens for Haiku) before server-side caching engages. If schemas are pruned too aggressively, static prompts below 1,024 tokens miss the cache entirely on every turn. ChronoFact enforces a deterministic solution via `CacheOptimizedPrompt`:
+Upstream prompt caching (Anthropic Claude Mythos 5.2 / Fable 5.2 / Opus 5.5 / Sonnet 5.5 / Haiku 5.5 and OpenAI GPT-6.3 Astra / GPT-6.2 Sol) requires a minimum static prefix length of **1,024 tokens** (or 2,048 tokens for Haiku) before server-side caching engages. If schemas are pruned too aggressively, static prompts below 1,024 tokens miss the cache entirely on every turn. ChronoFact enforces a deterministic solution via `CacheOptimizedPrompt`:
 * **1,024-Token Prefix Floor**: `PROMPT_CACHE_MINIMUM_TOKEN_FLOOR` ensures that if a pruned schema prefix is below 1,024 tokens, deterministic project context rules (`generate_standardized_cache_context_rules`) pad the prefix up to the floor.
 * **Byte-for-Byte Prefix Stability**: Static anchors (`<prompt_cache_anchor>`), pinned system instructions, and tool schemas remain 100% byte-identical across multi-turn interactions.
 * **`<!-- CACHE_BOUNDARY_EPHEMERAL -->`**: Explicit cache delimiter isolates dynamic temporal anchors, search evidence, and user queries into the suffix, preventing cache invalidation.
@@ -310,7 +326,7 @@ Dynamic relative cutoffs ($\mu + k \cdot \sigma$) adapt to dense embedding distr
 * **Two-Tier Gating**: ChronoFact couples provider-calibrated distribution cutoffs with an **absolute baseline floor gate** (`MemoryCalibrator::filter_adaptive`). Candidates must clear both the absolute baseline floor (e.g. 0.55 for BGE-Large, 0.45 for Cohere-V3) and the dynamic quantile threshold, completely rejecting low-similarity noise clusters.
 
 ### 4. Dynamic Tool Palette Re-expansion & Foundational Recovery (Pillar 4)
-Aggressive tool pruning to $top\_k$ (3–4 tools) can induce tool starvation during multi-hop reasoning cascades when an initial investigative prompt needs secondary operational tools later (e.g. `database_migrate` or git commands).
+Aggressive tool pruning to $top\_k$ (3-4 tools) can induce tool starvation during multi-hop reasoning cascades when an initial investigative prompt needs secondary operational tools later (e.g. `database_migrate` or git commands).
 * **Foundational Whitelist Pins**: Foundational tools (`read_file`, `write_file`, `view_file`, `replace_file_content`, `terminal_exec`, `run_command`, `chronofact_expand_tool_palette`, `gateway_find_tools`) are protected from pruning on operational turns.
 * **Dynamic Palette Re-Expansion**: Agents can invoke `chronofact_expand_tool_palette` mid-task to discover and re-inject candidate tool schemas on demand without session context loss.
 
@@ -329,8 +345,8 @@ To guarantee zero lock starvation and referential integrity under burst multi-te
 
 ## 📊 Empirical Verification & SWE Benchmarks (216 Total ChronoFact Cases: 76 In-Sample + 140 Blind Held-Out)
 
-### 1. Frozen Blind Held-Out SWE Benchmark (`tests/heldout_benchmark.rs` — 140 Out-of-Sample Cases)
-Authored by an isolated blind subagent with zero access to ChronoFact source code, test files, or binaries (verified via SHA-256 manifest in `tests/heldout/MANIFEST.md`). Reports both the raw pre-remediation out-of-sample scores and the post-remediation `v1.3.0` engine scores:
+### 1. Frozen Blind Held-Out SWE Benchmark (`tests/heldout_benchmark.rs` - 140 Out-of-Sample Cases)
+Authored by an isolated blind subagent with zero access to ChronoFact source code, test files, or binaries. Reports both the raw pre-remediation out-of-sample scores and the post-remediation engine scores:
 
 | Blind Held-Out Pillar | Cases | Pre-Remediation Out-of-Sample (`v1.2.0`) (Acc / Prec / Rec / Spec / F1) | Post-Remediation (`v1.4.2`) (Acc / Prec / Rec / Spec / F1) | Latency |
 |:---|:---:|:---:|:---:|:---:|
@@ -338,7 +354,7 @@ Authored by an isolated blind subagent with zero access to ChronoFact source cod
 | **CF-2 Held-Out: Temporal Cutoff Radar** (reworded 2026 model/library queries vs. timeless CS) | 40 | `85.0%` / `93.8%` / `75.0%` / `95.0%` / `83.3%` | **`100.0%` / `100.0%` / `100.0%` / `100.0%` / `100.0%`** | `2.14ms` (release) |
 | **CF-3 Held-Out: Claim & Invariant Verifier** (paraphrased vendor lineage, retired models, security invariants) | 40 | `42.5%` / `100.0%` / `8.0%` / `100.0%` / `14.8%` | **`100.0%` / `100.0%` / `100.0%` / `100.0%` / `100.0%`** | `0.74ms` (release) |
 
-### 2. In-Sample SWE Before-vs-After Benchmark (`tests/swe_rigorous_benchmark.rs` — 76 Cases)
+### 2. In-Sample SWE Before-vs-After Benchmark (`tests/swe_rigorous_benchmark.rs` - 76 Cases)
 
 | Suite | Cases | State 0: Vanilla Baseline (Acc / Rec / Spec) | State 1: Pre-Remediation v1 (Acc / Rec / Spec) | State 2: Post-Remediation v2 (`v1.4.2`) (Acc / Rec / Spec) | Latency |
 |:---|:---:|:---:|:---:|:---:|:---:|
@@ -351,15 +367,16 @@ Authored by an isolated blind subagent with zero access to ChronoFact source cod
 
 | Metric / Benchmark | Result | Verification Proof |
 |:---|:---:|:---|
-| **Rust Unit & Integration Tests** | **136 / 136 PASSING** | `cargo test` (8 lib unit tests + 128 integration tests across 19 suites, 0 failures) |
+| **Rust Unit & Integration Tests** | **140 / 140 PASSING** | `cargo test` (8 lib unit tests + 132 integration tests across 20 suites, 0 failures) |
+| **v1.5.0 Security & Model Horizon Suite** | **4 / 4 PASSING** | Verified in `tests/v150_remediation_tests.rs` (Argon2id/DataStax guards, Dec 2026 horizon/EOL, upstream JSON sanitization, EOL invariants) |
 | **Security-by-Design & Coding-UX Regression Suite** | **11 / 11 PASSING** | Verified in `tests/security_and_ux_v142_tests.rs` (UNC/device paths, IPv6 SSRF, CORS/Host/headers, v2 attestation, comment-spoof, secret redaction, UX non-hijack) |
-| **Live Unseen Joint MCP SWE Benchmark (`N = 126`)** | **100.0% All 6 Suites / 16/16 Sec** | `scripts/joint_mcp_swe_benchmark.py` (Suite 1–5: 100.0% Acc/Prec/Rec/Spec; Suite 6: 16/16 Security Pen-Test) |
-| **Blind Held-Out SWE Benchmark** | **140 / 140 PASSING (100%)** | Verified in `tests/heldout_benchmark.rs` (`CF-1`..`CF-3`, SHA-256 frozen in `tests/heldout/MANIFEST.md`) |
+| **Live Unseen Joint MCP SWE Benchmark (`N = 126`)** | **100.0% All 6 Suites / 16/16 Sec** | `scripts/joint_mcp_swe_benchmark.py` (Suite 1-5: 100.0% Acc/Prec/Rec/Spec; Suite 6: 16/16 Security Pen-Test) |
+| **Blind Held-Out SWE Benchmark** | **140 / 140 PASSING (100%)** | Verified in `tests/heldout_benchmark.rs` (`CF-1`..`CF-3`) |
 | **In-Sample SWE Rigorous Benchmark** | **76 / 76 PASSING (100%)** | Verified in `tests/swe_rigorous_benchmark.rs` (`CF-1`..`CF-4`) |
 | **Empirical Evaluation Benchmark Suite** | **32 / 32 PASSING (100%)** | Verified in `tests/empirical_benchmark.rs` (100.0% Acc, Prec, Rec across all 4 suites) |
 | **Tool Contract, Alias & Horizon Override Suite** | **8 / 8 PASSING** | Verified in `tests/tool_contract_tests.rs` (7) & `tests/model_horizon_override_tests.rs` (1) |
 | **Phase 1 & Phase 2 Total Precision Audit Suite** | **8 / 8 PASSING** | Verified in `tests/phase1_phase2_remediation_tests.rs` |
-| **Gemini 4 Argon (`gemini-4-argon`) Horizon & Aliases** | **100% Verified** | Verified in `test_gemini_4_argon_registration_and_aliases` |
+| **Dec 14, 2026 Model Horizon & Argon Retirement** | **100% Verified** | Verified in `test_gemini_4_argon_registration_and_aliases` & `test_known_model_lookup_and_horizons` |
 | **Clause-Scoped Policy & Retirement Verification** | **0 False Positives** | Verified in `test_compound_sentence_vendor_clause_scoping` & `test_retirement_statement_not_falsely_flagged_as_contradiction` |
 | **`NeuralNliCalibrator` & Noisy-OR Contradiction Floor** | **100% Verified** | Verified in `test_numeric_conflict_and_noisy_or_risk_floor` & `test_litotes_double_negation_not_misclassified_as_negation` |
 | **KTO/DPO Epistemic Trajectory Persistence** | **100% Verified** | Verified in `test_post_training_kto_pairs_and_epistemic_trajectory_persistence` |
@@ -389,16 +406,13 @@ Copy-Item -Path "target\release\chronofact.exe" -Destination "bin\chronofact.exe
 ```
 
 ### 2. Launch Background Services
-Use the provided launch scripts:
+Use the provided portable launcher and stop scripts:
 ```powershell
-# Option A: Start both Backend and Frontend Cockpit
+# Start both Backend (:3030) and Frontend Cockpit (:5173)
 .\start.ps1
 
-# Option B: Run background daemon alone
-.\launch_chronofact.ps1 -Action start
-
-# Option C: Double-click batch launcher
-launch_chronofact.bat
+# Stop services
+.\stop.bat
 ```
 
 ### 3. Run Test Suite

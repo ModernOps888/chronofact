@@ -1,6 +1,6 @@
 [package]
 name = "chronofact"
-version = "1.4.2"
+version = "1.5.0"
 edition = "2021"
 description = "Epistemic AI Backbone: Combating Knowledge Cutoff, Hallucination, and Cross-Session Amnesia"
 authors = ["ChronoFact Team"]
@@ -21,7 +21,7 @@ tower-http = { version = "0.6", features = ["cors", "trace"] }
 reqwest = { version = "0.12", features = ["json", "stream"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
-rusqlite = { version = "0.32", features = ["bundled"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
 chrono = { version = "0.4", features = ["serde"] }
 regex = "1.11"
 url = "2.5"

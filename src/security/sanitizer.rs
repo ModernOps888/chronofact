@@ -199,6 +199,52 @@ impl ContentSanitizer {
         }
     }
 
+    /// Recursively sanitizes untrusted text payloads inside upstream MCP / gateway JSON values
+    /// via `sanitize_external_evidence`, preserving structural metadata and binary multimodal blobs.
+    pub fn sanitize_external_json(&self, val: serde_json::Value, source_url: &str) -> serde_json::Value {
+        match val {
+            serde_json::Value::String(s) => {
+                serde_json::Value::String(self.sanitize_external_evidence(&s, source_url).safe_text)
+            }
+            serde_json::Value::Array(arr) => serde_json::Value::Array(
+                arr.into_iter()
+                    .map(|item| self.sanitize_external_json(item, source_url))
+                    .collect(),
+            ),
+            serde_json::Value::Object(mut map) => {
+                // MCP CallToolResult content array: sanitize text items, keep binary image/audio blobs intact
+                if let Some(serde_json::Value::Array(items)) = map.get_mut("content") {
+                    for item in items.iter_mut() {
+                        if let Some(obj) = item.as_object_mut() {
+                            let item_type = obj.get("type").and_then(|t| t.as_str()).unwrap_or("text");
+                            if item_type == "text" {
+                                if let Some(text) = obj.get("text").and_then(|t| t.as_str()).map(|s| s.to_string()) {
+                                    let safe = self.sanitize_external_evidence(&text, source_url).safe_text;
+                                    obj.insert("text".to_string(), serde_json::Value::String(safe));
+                                }
+                            }
+                        } else if let Some(s) = item.as_str().map(|s| s.to_string()) {
+                            *item = serde_json::Value::String(
+                                self.sanitize_external_evidence(&s, source_url).safe_text,
+                            );
+                        }
+                    }
+                    return serde_json::Value::Object(map);
+                }
+
+                for (k, v) in map.iter_mut() {
+                    if matches!(k.as_str(), "type" | "mimeType" | "isError" | "id" | "role") {
+                        continue;
+                    }
+                    let taken = std::mem::replace(v, serde_json::Value::Null);
+                    *v = self.sanitize_external_json(taken, source_url);
+                }
+                serde_json::Value::Object(map)
+            }
+            other => other,
+        }
+    }
+
     /// Sanitizes direct user queries (ignores benign DevOps/Linux/CSP/build terminology unless accompanied by executable XSS or prompt-injection overrides)
     pub fn inspect_user_query(&self, query: &str) -> (bool, Vec<String>) {
         let stripped = Self::strip_invisible_and_bidi(query);

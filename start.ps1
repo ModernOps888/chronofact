@@ -1,4 +1,4 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
     [switch]$Quiet
 )
@@ -79,5 +79,5 @@ if (-not $port5173) {
 if (-not $Quiet) {
     Start-Process "http://localhost:5173"
     Write-Host "`n[ACTIVE] ChronoFact Cockpit is open at http://localhost:5173" -ForegroundColor Cyan
-    Write-Host "To stop services at any time, run: .\stop.bat or .\stop_chronofact.bat`n" -ForegroundColor Yellow
+    Write-Host "To stop services at any time, run: .\stop.bat`n" -ForegroundColor Yellow
 }

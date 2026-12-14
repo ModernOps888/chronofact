@@ -526,10 +526,11 @@ impl McpServer {
                 // before falling back to flagged outdated models so comparison queries are never hijacked.
                 let q_lower = query.to_lowercase();
                 let is_argon2_crypto = q_lower.contains("argon2");
+                let is_datastax_astra = q_lower.contains("datastax")
+                    || q_lower.contains("astra db")
+                    || q_lower.contains("astradb");
                 let is_gemini_argon_context = !is_argon2_crypto
-                    && (q_lower.contains("gemini-4")
-                        || q_lower.contains("gemini 4")
-                        || q_lower.contains("gemini-4-argon")
+                    && (q_lower.contains("gemini-4-argon")
                         || q_lower.contains("gemini 4 argon")
                         || (q_lower
                             .split(|c: char| !c.is_alphanumeric())
@@ -540,47 +541,94 @@ impl McpServer {
                                 || q_lower.contains("model")
                                 || q_lower.contains("cutoff")
                                 || q_lower.contains("freeze"))));
-                let is_openai_astra = q_lower.contains("gpt-6-astra")
-                    || q_lower.contains("gpt 6 astra")
-                    || q_lower.contains("gpt-6 astra")
-                    || q_lower.contains("astra-6")
-                    || q_lower.contains("astra 6")
-                    || q_lower.contains("astra6")
-                    || q_lower.contains("astr-6")
-                    || q_lower.contains("astr 6");
+                let is_openai_astra = !is_datastax_astra
+                    && (q_lower.contains("gpt-6.3-astra")
+                        || q_lower.contains("gpt-6.2-astra")
+                        || q_lower.contains("gpt-6-astra")
+                        || q_lower.contains("gpt 6 astra")
+                        || q_lower.contains("gpt-6 astra")
+                        || q_lower.contains("astra-6")
+                        || q_lower.contains("astra 6")
+                        || q_lower.contains("astra6")
+                        || q_lower.contains("astr-6")
+                        || q_lower.contains("astr 6"));
                 let effective_model_id = if !requested_model_id.is_empty()
                     && requested_model_id != "auto"
                     && requested_model_id != "default"
                 {
                     requested_model_id
+                } else if q_lower.contains("gpt-6.3") || q_lower.contains("astra-6.3") || q_lower.contains("astra 6.3") {
+                    "gpt-6.3-astra"
+                } else if q_lower.contains("gpt-6.2-astra") || q_lower.contains("astra 6.2") {
+                    "gpt-6.2-astra"
                 } else if is_openai_astra {
-                    "gpt-6-astra"
+                    "gpt-6.3-astra"
                 } else if q_lower.contains("sol-6")
                     || q_lower.contains("sol 6")
+                    || q_lower.contains("sol-6.2")
+                    || q_lower.contains("sol 6.2")
                     || q_lower.contains("sol-6.1")
                     || q_lower.contains("sol 6.1")
                 {
-                    "gpt-6-1-sol"
+                    "gpt-6.2-sol"
+                } else if q_lower.contains("terra 6") || q_lower.contains("terra-6") {
+                    "gpt-6.1-terra"
+                } else if q_lower.contains("luna 6") || q_lower.contains("luna-6") {
+                    "gpt-6-luna"
+                } else if q_lower.contains("mythos 5") || q_lower.contains("mythos-5") {
+                    "claude-mythos-5-2"
+                } else if q_lower.contains("fable 5") || q_lower.contains("fable-5") {
+                    "claude-fable-5-2"
                 } else if q_lower.contains("opus 5") || q_lower.contains("opus-5") {
                     "claude-opus-5-5"
                 } else if q_lower.contains("sonnet 5") || q_lower.contains("sonnet-5") {
                     "claude-sonnet-5-5"
+                } else if q_lower.contains("haiku 5") || q_lower.contains("haiku-5") {
+                    "claude-haiku-5-5"
                 } else if q_lower.contains("grok 4") || q_lower.contains("grok-4") {
                     "grok-4-7"
+                } else if q_lower.contains("deepseek-v4") || q_lower.contains("deepseek v4") {
+                    "deepseek-v4-pro"
+                } else if q_lower.contains("llama-4") || q_lower.contains("llama 4") {
+                    "llama-4"
+                } else if q_lower.contains("gemini-4-carbon") || q_lower.contains("gemini 4 carbon") {
+                    "gemini-4-carbon"
+                } else if q_lower.contains("gemini-4-neon") || q_lower.contains("gemini 4 neon") {
+                    "gemini-4-neon"
+                } else if q_lower.contains("gemini-4-hydrogen") || q_lower.contains("gemini 4 hydrogen") {
+                    "gemini-4-hydrogen"
                 } else if is_gemini_argon_context {
                     "gemini-4-argon"
+                } else if q_lower.contains("gemini-4") || q_lower.contains("gemini 4") {
+                    "gemini-4-carbon"
                 } else if let Some(flagged) = scan.outdated_models_flagged.first() {
                     let f_lower = flagged.to_lowercase();
                     if f_lower.contains("3.5") || f_lower.contains("3-5") {
                         "claude-3-5-sonnet"
                     } else if f_lower.contains("3.7") || f_lower.contains("3-7") {
                         "claude-3-7-sonnet"
+                    } else if f_lower.contains("4.1") || f_lower.contains("4-1") {
+                        "claude-opus-4-1"
                     } else if f_lower.contains("grok") {
                         "grok-3"
+                    } else if f_lower.contains("gpt-5") || f_lower.contains("gpt 5") {
+                        "gpt-5"
+                    } else if f_lower.contains("o3-mini") {
+                        "o3-mini"
+                    } else if f_lower.contains("o4-mini") {
+                        "o4-mini"
+                    } else if f_lower.contains("o3") {
+                        "o3"
+                    } else if f_lower.contains("o1") {
+                        "o1"
                     } else if f_lower.contains("gpt-4") || f_lower.contains("gpt 4") {
                         "gpt-4"
+                    } else if f_lower.contains("gemini-2.5") || f_lower.contains("gemini 2.5") {
+                        "gemini-2-5-pro"
+                    } else if f_lower.contains("gemini-2") || f_lower.contains("gemini 2") {
+                        "gemini-2-0-pro"
                     } else {
-                        "claude-opus-5-5"
+                        "gpt-6.3-astra"
                     }
                 } else if q_lower.contains("claude-3-5")
                     || q_lower.contains("claude 3.5")
@@ -599,9 +647,9 @@ impl McpServer {
                 } else if q_lower.contains("gpt-4") || q_lower.contains("gpt 4") {
                     "gpt-4"
                 } else if q_lower.contains("gemini") {
-                    "gemini-3-8-flash"
+                    "gemini-4-carbon"
                 } else {
-                    "claude-opus-5-5"
+                    "gpt-6.3-astra"
                 };
 
                 let model = self.model_registry.lookup(effective_model_id);
@@ -1047,7 +1095,7 @@ impl McpServer {
             }
             "chronofact_query" => {
                 let project_id = args.get("project_id").and_then(|v| v.as_str()).unwrap_or("default");
-                let model_id = args.get("model_id").and_then(|v| v.as_str()).unwrap_or("claude-opus-5-5");
+                let model_id = args.get("model_id").and_then(|v| v.as_str()).unwrap_or("gpt-6.3-astra");
                 let query = args.get("query").and_then(|v| v.as_str()).ok_or("Missing query")?;
 
                 // 1. Relevance-Gated Memory Dossier (Zero-Pollution)
@@ -1489,9 +1537,14 @@ impl McpServer {
             None
         };
 
+        // 4b. Sanitize upstream untrusted tool output against indirect prompt injection
+        let sanitized_result = self
+            .sanitizer
+            .sanitize_external_json(upstream_result, &format!("mcp://{}", canonical_tool_name));
+
         // 5. Cache result for read-only tools, or invalidate cache for mutating tools
         if is_read_only {
-            self.tool_cache.put(&canonical_tool_name, args, upstream_result.clone());
+            self.tool_cache.put(&canonical_tool_name, args, sanitized_result.clone());
         } else {
             self.tool_cache.invalidate_server(&server_name);
             let tool_lower = name.to_lowercase();
@@ -1518,7 +1571,7 @@ impl McpServer {
             }
         }
 
-        let has_multimodal_content = upstream_result
+        let has_multimodal_content = sanitized_result
             .get("content")
             .and_then(|c| c.as_array())
             .map(|arr| {
@@ -1532,10 +1585,21 @@ impl McpServer {
             .unwrap_or(false);
 
         if passthrough || has_multimodal_content {
-            Ok(upstream_result)
+            let mut out = sanitized_result;
+            if let Some(ref ver) = verification_info {
+                if let Some(obj) = out.as_object_mut() {
+                    obj.insert("verification".to_string(), json!(ver));
+                } else {
+                    out = json!({
+                        "result": out,
+                        "verification": ver
+                    });
+                }
+            }
+            Ok(out)
         } else {
             Ok(json!({
-                "result": upstream_result,
+                "result": sanitized_result,
                 "cache_hit": false,
                 "verification": verification_info
             }))

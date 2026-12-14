@@ -42,26 +42,45 @@ impl HorizonCalculator {
         let days_post_freeze = (current_date - model.estimated_training_freeze).num_days();
 
         let is_retired = model.status.contains("Retired")
+            || model.status.contains("Retiring")
             || model.status.contains("Deprecated")
             || model.status.contains("Superseded");
 
         let recommended_replacement = if model.model_id.contains("3-5")
             || model.model_id.contains("3-7")
             || model.model_id.contains("claude-3")
+            || model.model_id.contains("opus-4-1")
         {
-            Some("Claude Sonnet 5.5 / Claude Opus 5.5".to_string())
+            Some("Claude Mythos 5.2 / Claude Opus 5.5 / Claude Sonnet 5.5".to_string())
+        } else if model.model_id.contains("gemini-4-argon") || model.model_id.contains("gemini-2") {
+            Some("Gemini 4 Carbon (gemini-4-carbon) / Gemini 4 Neon".to_string())
         } else if model.model_id.contains("grok-3") || model.model_id.contains("grok-2") {
-            Some("Grok 4.7 (xAI September 2026)".to_string())
-        } else if model.model_id.contains("gpt-4") {
-            Some("GPT-6 Astra / GPT-6.1 Sol / GPT-5 / OpenAI o3".to_string())
+            Some("Grok 4.7 (xAI)".to_string())
+        } else if model.model_id.contains("gpt-4")
+            || model.model_id.contains("gpt-5")
+            || model.model_id == "o3"
+            || model.model_id == "o3-mini"
+            || model.model_id == "o4-mini"
+            || model.model_id == "o1"
+        {
+            Some("GPT-6.3 Astra / GPT-6.2 Sol / GPT-6.1 Terra".to_string())
         } else if !scan.outdated_models_flagged.is_empty() {
             let joined = scan.outdated_models_flagged.join(" ").to_lowercase();
-            if joined.contains("claude") || joined.contains("sonnet") || joined.contains("opus") {
-                Some("Claude Sonnet 5.5 / Claude Opus 5.5".to_string())
+            if joined.contains("gemini-4-carbon") || joined.contains("gemini") {
+                Some("Gemini 4 Carbon (gemini-4-carbon) / Gemini 4 Neon".to_string())
+            } else if joined.contains("claude") || joined.contains("sonnet") || joined.contains("opus") || joined.contains("mythos") {
+                Some("Claude Mythos 5.2 / Claude Opus 5.5 / Claude Sonnet 5.5".to_string())
             } else if joined.contains("grok") {
-                Some("Grok 4.7 (xAI September 2026)".to_string())
-            } else if joined.contains("gpt-4") || joined.contains("gpt 4") || joined.contains("gpt4") {
-                Some("GPT-6 Astra / GPT-6.1 Sol / GPT-5 / OpenAI o3".to_string())
+                Some("Grok 4.7 (xAI)".to_string())
+            } else if joined.contains("gpt-4")
+                || joined.contains("gpt 4")
+                || joined.contains("gpt4")
+                || joined.contains("gpt-5")
+                || joined.contains("o3")
+                || joined.contains("o4-mini")
+                || joined.contains("o1")
+            {
+                Some("GPT-6.3 Astra / GPT-6.2 Sol / GPT-6.1 Terra".to_string())
             } else {
                 None
             }
@@ -112,7 +131,7 @@ impl HorizonCalculator {
                 DO NOT generate advice relying on retired models or frozen knowledge boundaries.\n\
                 </CRITICAL_OUTDATED_MODEL_ALERT>\n",
                 outdated_warnings.join("\n"),
-                recommended_replacement.as_deref().unwrap_or("Frontier 2026 models (Opus 5.5, Sonnet 5.5, Grok 4.7, Astra 6, Sol 6.1)")
+                recommended_replacement.as_deref().unwrap_or("Frontier Dec 2026 models (GPT-6.3 Astra, GPT-6.2 Sol, Claude Mythos 5.2, Opus 5.5, Gemini 4 Carbon, Grok 4.7)")
             )
         } else {
             String::new()

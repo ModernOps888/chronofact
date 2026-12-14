@@ -241,12 +241,42 @@ impl TfidfToolRouter {
         };
         let query_lower = query.to_lowercase();
 
+        // Precompute query TF and norm once outside the per-tool loop
+        let q_tf = term_freq_borrowed(&query_tokens);
+        let mut q_norm_sq = 0.0_f32;
+        let q_weighted: Vec<(&str, f32)> = q_tf
+            .iter()
+            .map(|(&term, &q_val)| {
+                let idf_val = idf.get(term).copied().unwrap_or(1.0);
+                let w = q_val * idf_val;
+                q_norm_sq += w * w;
+                (term, w)
+            })
+            .collect();
+        let q_norm = q_norm_sq.sqrt();
+
         // Score tools with hybrid TF-IDF + BM25 length normalization + Server Boost + Semantic Intent Boost
         let mut scored: Vec<(usize, f32)> = doc_tokens
             .iter()
             .enumerate()
             .map(|(i, tokens)| {
-                let raw_sim = tfidf_cosine_similarity(&query_tokens, tokens, &idf);
+                let raw_sim = if q_norm == 0.0 || tokens.is_empty() {
+                    0.0
+                } else {
+                    let d_tf = term_freq_borrowed(tokens);
+                    let mut dot_product = 0.0_f32;
+                    let mut d_norm_sq = 0.0_f32;
+                    for (&term, &d_val) in &d_tf {
+                        let idf_val = idf.get(term).copied().unwrap_or(1.0);
+                        let d_weight = d_val * idf_val;
+                        d_norm_sq += d_weight * d_weight;
+                        if let Some(&(_, q_weight)) = q_weighted.iter().find(|&&(qt, _)| qt == term) {
+                            dot_product += q_weight * d_weight;
+                        }
+                    }
+                    let d_norm = d_norm_sq.sqrt();
+                    if d_norm == 0.0 { 0.0 } else { dot_product / (q_norm * d_norm) }
+                };
                 // BM25-style length normalization (BM25_B = 0.3, adopted from MCPlex)
                 let doc_len = tokens.len().max(1) as f32;
                 let len_norm = 1.0 - 0.3 + 0.3 * (doc_len / avg_doc_len);
@@ -507,12 +537,12 @@ fn tokenize(text: &str) -> Vec<String> {
     result
 }
 
-fn term_freq(tokens: &[String]) -> HashMap<String, f32> {
-    let mut tf: HashMap<String, f32> = HashMap::new();
+fn term_freq_borrowed<'a>(tokens: &'a [String]) -> HashMap<&'a str, f32> {
+    let mut tf: HashMap<&'a str, f32> = HashMap::with_capacity(tokens.len());
     let mut total_weight = 0.0_f32;
     for token in tokens {
         let w = if token.starts_with('#') { 0.5 } else { 1.0 };
-        *tf.entry(token.clone()).or_insert(0.0) += w;
+        *tf.entry(token.as_str()).or_insert(0.0) += w;
         total_weight += w;
     }
     if total_weight > 0.0 {
@@ -521,45 +551,6 @@ fn term_freq(tokens: &[String]) -> HashMap<String, f32> {
         }
     }
     tf
-}
-
-fn tfidf_cosine_similarity(
-    query_tokens: &[String],
-    doc_tokens: &[String],
-    idf: &HashMap<String, f32>,
-) -> f32 {
-    let q_tf = term_freq(query_tokens);
-    let d_tf = term_freq(doc_tokens);
-
-    let mut dot_product = 0.0;
-    let mut q_norm_sq = 0.0;
-    let mut d_norm_sq = 0.0;
-
-    for (term, q_val) in &q_tf {
-        let idf_val = idf.get(term).copied().unwrap_or(1.0);
-        let q_weight = q_val * idf_val;
-        q_norm_sq += q_weight * q_weight;
-
-        if let Some(d_val) = d_tf.get(term) {
-            let d_weight = d_val * idf_val;
-            dot_product += q_weight * d_weight;
-        }
-    }
-
-    for (term, d_val) in &d_tf {
-        let idf_val = idf.get(term).copied().unwrap_or(1.0);
-        let d_weight = d_val * idf_val;
-        d_norm_sq += d_weight * d_weight;
-    }
-
-    let q_norm = q_norm_sq.sqrt();
-    let d_norm = d_norm_sq.sqrt();
-
-    if q_norm == 0.0 || d_norm == 0.0 {
-        0.0
-    } else {
-        dot_product / (q_norm * d_norm)
-    }
 }
 
 /// Alias for ToolCandidate conforming to enterprise tool schema specifications.

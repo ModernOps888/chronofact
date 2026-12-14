@@ -11,7 +11,7 @@ pub fn list_tools() -> Value {
                     "properties": {
                         "model_id": {
                             "type": "string",
-                            "description": "Model ID (e.g. 'gemini-4-argon', 'claude-opus-5-5', 'claude-sonnet-5-5', 'gpt-6-astra', 'gpt-6-1-sol', 'grok-4-7')"
+                            "description": "Model ID (e.g. 'gpt-6.3-astra', 'gpt-6.2-sol', 'claude-mythos-5-2', 'claude-opus-5-5', 'gemini-4-carbon', 'grok-4.7')"
                         },
                         "query": {
                             "type": "string",
@@ -171,7 +171,7 @@ pub fn list_tools() -> Value {
             },
             {
                 "name": "chronofact_attestation_generate",
-                "description": "Generates an HMAC-SHA256 Invariant Attestation certificate (CF-2026-v1) binding code SHA-256, temporal anchor, and audit verdict.",
+                "description": "Generates an HMAC-SHA256 Invariant Attestation certificate (CHRONOFACT-ATTESTATION:v2) binding code SHA-256, temporal anchor, and audit verdict.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {

@@ -13,7 +13,7 @@ import { Sparkles, Clock, ShieldCheck, Database, Lock, MessageSquare, Activity, 
 export const App: React.FC = () => {
   const [activeTab, setActiveTab] = useState<'drift' | 'chat' | 'temporal' | 'claims' | 'memory' | 'security' | 'cost' | 'gateway'>('gateway');
   const [models, setModels] = useState<ModelHorizon[]>([]);
-  const [selectedModel, setSelectedModel] = useState('gpt-6-astra');
+  const [selectedModel, setSelectedModel] = useState('gpt-6.3-astra');
   const [projectId, setProjectId] = useState('antigravity-ide');
   const [dossier, setDossier] = useState<ProjectDossier | null>(null);
   const [auditReport, setAuditReport] = useState<SecurityAuditReport | null>(null);
@@ -37,7 +37,7 @@ export const App: React.FC = () => {
         setModels(data);
       }
 
-      const dossierRes = await fetch(`/api/memory/dossier/${projectId}`);
+      const dossierRes = await fetch(`/api/memory/dossier/${encodeURIComponent(projectId)}`);
       if (dossierRes.ok) {
         const data = await dossierRes.json();
         setDossier(data);
@@ -156,7 +156,7 @@ export const App: React.FC = () => {
       <header className="border-b border-amber-500/25 bg-[#0b0f19]/90 backdrop-blur-xl sticky top-0 z-50 px-6 py-4 shadow-2xl">
         <div className="max-w-7xl mx-auto flex flex-wrap justify-between items-center gap-4">
           <div className="flex items-center gap-4">
-            <div className="w-11 h-11 rounded-2xl bg-gradient-to-tr from-amber-500 via-yellow-400 to-amber-200 flex items-center justify-center shadow-gold-glow border border-amber-300">
+            <div className="w-11 h-11 rounded-2xl bg-gradient-to-tr from-amber-500 via-yellow-400 to-amber-200 flex items-center justify-center shadow-lg shadow-amber-500/20 border border-amber-300">
               <Sparkles className="w-6 h-6 text-black font-black" />
             </div>
             <div>
@@ -164,9 +164,9 @@ export const App: React.FC = () => {
                 <h1 className="text-2xl font-black tracking-tight text-transparent bg-clip-text bg-gradient-to-r from-amber-200 via-amber-400 to-yellow-300 font-mono gold-text-glow">
                   ChronoFact
                 </h1>
-                <span className="text-[11px] font-mono px-2.5 py-0.5 rounded-full bg-amber-500/10 text-amber-300 border border-amber-400/30 font-bold shadow-inner flex items-center gap-1.5">
-                  <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse"></span>
-                  IMPERIAL GOLD & JEWEL EMERALD
+                <span className="text-[11px] font-mono px-2.5 py-0.5 rounded-full bg-emerald-500/10 text-emerald-300 border border-emerald-400/30 font-bold flex items-center gap-1.5">
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
+                  v1.5.0 • 4-PILLAR BACKBONE
                 </span>
               </div>
               <p className="text-xs text-slate-400 font-mono mt-0.5">
@@ -252,7 +252,7 @@ export const App: React.FC = () => {
             onClick={() => setActiveTab('drift')}
             className={`px-4 py-2.5 rounded-xl text-xs font-bold transition-all flex items-center gap-2 ${
               activeTab === 'drift'
-                ? 'bg-gradient-to-r from-amber-400 via-yellow-400 to-amber-500 text-black font-black shadow-gold-glow scale-[1.02]'
+                ? 'bg-gradient-to-r from-amber-400 via-yellow-400 to-amber-500 text-black font-black shadow-lg shadow-amber-500/20 scale-[1.02]'
                 : 'text-slate-300 hover:text-amber-300 hover:bg-[#121827] border border-transparent hover:border-amber-500/20'
             }`}
           >
@@ -263,7 +263,7 @@ export const App: React.FC = () => {
             onClick={() => setActiveTab('chat')}
             className={`px-4 py-2.5 rounded-xl text-xs font-bold transition-all flex items-center gap-2 ${
               activeTab === 'chat'
-                ? 'bg-gradient-to-r from-amber-400 via-yellow-400 to-amber-500 text-black font-black shadow-gold-glow scale-[1.02]'
+                ? 'bg-gradient-to-r from-amber-400 via-yellow-400 to-amber-500 text-black font-black shadow-lg shadow-amber-500/20 scale-[1.02]'
                 : 'text-slate-300 hover:text-amber-300 hover:bg-[#121827] border border-transparent hover:border-amber-500/20'
             }`}
           >
@@ -274,7 +274,7 @@ export const App: React.FC = () => {
             onClick={() => setActiveTab('temporal')}
             className={`px-4 py-2.5 rounded-xl text-xs font-bold transition-all flex items-center gap-2 ${
               activeTab === 'temporal'
-                ? 'bg-gradient-to-r from-amber-400 via-yellow-400 to-amber-500 text-black font-black shadow-gold-glow scale-[1.02]'
+                ? 'bg-gradient-to-r from-amber-400 via-yellow-400 to-amber-500 text-black font-black shadow-lg shadow-amber-500/20 scale-[1.02]'
                 : 'text-slate-300 hover:text-amber-300 hover:bg-[#121827] border border-transparent hover:border-amber-500/20'
             }`}
           >
@@ -285,7 +285,7 @@ export const App: React.FC = () => {
             onClick={() => setActiveTab('claims')}
             className={`px-4 py-2.5 rounded-xl text-xs font-bold transition-all flex items-center gap-2 ${
               activeTab === 'claims'
-                ? 'bg-gradient-to-r from-amber-400 via-yellow-400 to-amber-500 text-black font-black shadow-gold-glow scale-[1.02]'
+                ? 'bg-gradient-to-r from-amber-400 via-yellow-400 to-amber-500 text-black font-black shadow-lg shadow-amber-500/20 scale-[1.02]'
                 : 'text-slate-300 hover:text-amber-300 hover:bg-[#121827] border border-transparent hover:border-amber-500/20'
             }`}
           >
@@ -296,7 +296,7 @@ export const App: React.FC = () => {
             onClick={() => setActiveTab('memory')}
             className={`px-4 py-2.5 rounded-xl text-xs font-bold transition-all flex items-center gap-2 ${
               activeTab === 'memory'
-                ? 'bg-gradient-to-r from-amber-400 via-yellow-400 to-amber-500 text-black font-black shadow-gold-glow scale-[1.02]'
+                ? 'bg-gradient-to-r from-amber-400 via-yellow-400 to-amber-500 text-black font-black shadow-lg shadow-amber-500/20 scale-[1.02]'
                 : 'text-slate-300 hover:text-amber-300 hover:bg-[#121827] border border-transparent hover:border-amber-500/20'
             }`}
           >
@@ -307,7 +307,7 @@ export const App: React.FC = () => {
             onClick={() => setActiveTab('security')}
             className={`px-4 py-2.5 rounded-xl text-xs font-bold transition-all flex items-center gap-2 ${
               activeTab === 'security'
-                ? 'bg-gradient-to-r from-amber-400 via-yellow-400 to-amber-500 text-black font-black shadow-gold-glow scale-[1.02]'
+                ? 'bg-gradient-to-r from-amber-400 via-yellow-400 to-amber-500 text-black font-black shadow-lg shadow-amber-500/20 scale-[1.02]'
                 : 'text-slate-300 hover:text-amber-300 hover:bg-[#121827] border border-transparent hover:border-amber-500/20'
             }`}
           >
@@ -318,7 +318,7 @@ export const App: React.FC = () => {
             onClick={() => setActiveTab('cost')}
             className={`px-4 py-2.5 rounded-xl text-xs font-bold transition-all flex items-center gap-2 ${
               activeTab === 'cost'
-                ? 'bg-gradient-to-r from-amber-400 via-yellow-400 to-amber-500 text-black font-black shadow-gold-glow scale-[1.02]'
+                ? 'bg-gradient-to-r from-amber-400 via-yellow-400 to-amber-500 text-black font-black shadow-lg shadow-amber-500/20 scale-[1.02]'
                 : 'text-slate-300 hover:text-amber-300 hover:bg-[#121827] border border-transparent hover:border-amber-500/20'
             }`}
           >
@@ -329,7 +329,7 @@ export const App: React.FC = () => {
             onClick={() => setActiveTab('gateway')}
             className={`px-4 py-2.5 rounded-xl text-xs font-bold transition-all flex items-center gap-2 ${
               activeTab === 'gateway'
-                ? 'bg-gradient-to-r from-amber-400 via-yellow-400 to-amber-500 text-black font-black shadow-gold-glow scale-[1.02]'
+                ? 'bg-gradient-to-r from-amber-400 via-yellow-400 to-amber-500 text-black font-black shadow-lg shadow-amber-500/20 scale-[1.02]'
                 : 'text-slate-300 hover:text-amber-300 hover:bg-[#121827] border border-transparent hover:border-amber-500/20'
             }`}
           >
@@ -374,7 +374,7 @@ export const App: React.FC = () => {
             projectId={projectId}
             dossier={dossier}
             onRefreshDossier={async (id) => {
-              const res = await fetch(`/api/memory/dossier/${id}`);
+              const res = await fetch(`/api/memory/dossier/${encodeURIComponent(id)}`);
               if (res.ok) setDossier(await res.json());
             }}
             onSaveEntity={handleSaveEntity}
@@ -402,7 +402,7 @@ export const App: React.FC = () => {
             <span>ChronoFact Epistemic Architecture • Rust Core + React/TypeScript Cockpit • Spec 2025-03-26</span>
           </div>
           <div className="text-amber-400/90 font-semibold">
-            Grounded Horizon Evaluation: <span className="text-white">2026-10-07</span>
+            Grounded Horizon Evaluation: <span className="text-white">2026-12-14</span>
           </div>
         </div>
       </footer>

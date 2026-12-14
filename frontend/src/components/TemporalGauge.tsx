@@ -15,7 +15,7 @@ export const TemporalGauge: React.FC<Props> = ({
   onSelectModel,
   onRunTest,
 }) => {
-  const [testQuery, setTestQuery] = useState('What are the latest updates to GPT-6 Astra, Sol 6.1, and Claude Opus 5.5 in 2026?');
+  const [testQuery, setTestQuery] = useState('What are the latest updates to GPT-6.3 Astra, Claude Mythos 5.2, and Gemini 4 Carbon in late 2026?');
   const [analysis, setAnalysis] = useState<HorizonAnalysis | null>(null);
   const [loading, setLoading] = useState(false);
 
@@ -41,7 +41,7 @@ export const TemporalGauge: React.FC<Props> = ({
               Knowledge Cutoff & Weight Freeze Matrix
             </h2>
             <p className="text-slate-400 text-sm mt-1">
-              Tracking OpenAI (GPT-6 Astra, Sol 6.1), Anthropic (Opus 5.5, Sonnet 5.5), and xAI (Grok 4.7) training freeze windows and dynamic drift.
+              Tracking OpenAI (GPT-6.3 Astra, Sol 6.2), Anthropic (Mythos 5.2, Opus 5.5), Google DeepMind (Gemini 4 Carbon), and xAI (Grok 4.7) training freeze windows and dynamic drift.
             </p>
           </div>
 
@@ -120,7 +120,7 @@ export const TemporalGauge: React.FC<Props> = ({
           <button
             onClick={handleTest}
             disabled={loading}
-            className="bg-gradient-to-r from-amber-400 via-yellow-400 to-amber-500 hover:from-amber-300 hover:to-amber-400 text-black px-6 py-3 rounded-xl font-black text-sm flex items-center justify-center gap-2 shadow-gold-glow cursor-pointer"
+            className="bg-gradient-to-r from-amber-400 via-yellow-400 to-amber-500 hover:from-amber-300 hover:to-amber-400 text-black px-6 py-3 rounded-xl font-black text-sm flex items-center justify-center gap-2 shadow-lg shadow-amber-500/20 cursor-pointer"
           >
             <span>Scan Drift</span>
             <ArrowRight className="w-4 h-4" />

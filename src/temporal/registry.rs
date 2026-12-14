@@ -282,12 +282,18 @@ mod tests {
             "gemini-4-argon",
             "google/gemini-4-argon",
             "gemini-4.0-argon",
-            "gemini-4",
             "gemini4-argon",
             "argon",
         ] {
             let h = reg.lookup(alias);
             assert_eq!(h.model_id, "gemini-4-argon", "failed alias: {}", alias);
+            assert_eq!(h.vendor, "Google DeepMind");
+            assert!(h.status.contains("Retiring"));
+            assert!(!h.is_frontier);
+        }
+        for alias in &["gemini-4-carbon", "google/gemini-4-carbon", "gemini-4"] {
+            let h = reg.lookup(alias);
+            assert_eq!(h.model_id, "gemini-4-carbon", "failed alias: {}", alias);
             assert_eq!(h.vendor, "Google DeepMind");
             assert!(h.is_frontier);
         }

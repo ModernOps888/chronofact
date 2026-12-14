@@ -23,7 +23,7 @@ export const EpistemicChat: React.FC<Props> = ({
     {
       role: 'assistant',
       content:
-        '🏛️ Welcome to **Project ChronoFact Epistemic Console**.\n\nI am wired directly to the Rust backend and calibrated for 2026. Ask me about frontier models (**GPT-6 Astra, GPT-6.1 Sol, Claude Opus 5.5, Claude Sonnet 5.5, Grok 4.7**), 2026 library releases, or persistent project invariants.\n\nChronoFact intercepts training freeze boundaries, pulls live web evidence, and deconstructs every claim into atomic propositions to guarantee zero hallucination and zero memory amnesia.',
+        'Welcome to **Project ChronoFact Epistemic Console**.\n\nI am wired directly to the Rust backend and calibrated for December 2026. Ask me about frontier models (**GPT-6.3 Astra, GPT-6.2 Sol, Claude Mythos 5.2, Claude Opus 5.5, Gemini 4 Carbon, Grok 4.7**), 2026 library releases, or persistent project invariants.\n\nChronoFact intercepts training freeze boundaries, pulls live web evidence, and deconstructs every claim into atomic propositions to guarantee factual grounding and persistent memory.',
     },
   ]);
   const [input, setInput] = useState('');
@@ -69,7 +69,7 @@ export const EpistemicChat: React.FC<Props> = ({
       {/* Chat Header in Obsidian & Imperial Gold */}
       <div className="bg-[#090d16] border-b border-amber-500/20 px-6 py-4 flex flex-wrap justify-between items-center gap-4">
         <div className="flex items-center gap-3.5">
-          <div className="w-10 h-10 rounded-xl bg-gradient-to-tr from-amber-500 via-yellow-400 to-amber-200 flex items-center justify-center shadow-gold-glow border border-amber-300">
+          <div className="w-10 h-10 rounded-xl bg-gradient-to-tr from-amber-500 via-yellow-400 to-amber-200 flex items-center justify-center shadow-lg shadow-amber-500/20 border border-amber-300">
             <Sparkles className="w-5 h-5 text-black font-black" />
           </div>
           <div>
@@ -87,7 +87,7 @@ export const EpistemicChat: React.FC<Props> = ({
         <div className="flex items-center gap-2">
           <span className="inline-flex items-center gap-1.5 text-xs font-mono px-3.5 py-1.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/40 shadow-inner font-bold">
             <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-            3 Epistemic Pillars Armed
+            4 Epistemic Pillars Armed
           </span>
         </div>
       </div>
@@ -104,9 +104,9 @@ export const EpistemicChat: React.FC<Props> = ({
 
             <div className={`max-w-2xl space-y-2 ${m.role === 'user' ? 'items-end' : 'items-start'}`}>
               <div
-                className={`p-4.5 rounded-2xl text-sm leading-relaxed shadow-lg ${
+                className={`p-4 rounded-2xl text-sm leading-relaxed shadow-lg ${
                   m.role === 'user'
-                    ? 'bg-gradient-to-r from-amber-500 via-amber-400 to-yellow-400 text-black font-bold rounded-tr-sm border border-amber-300 shadow-gold-glow'
+                    ? 'bg-gradient-to-r from-amber-500 via-amber-400 to-yellow-400 text-black font-bold rounded-tr-sm border border-amber-300 shadow-amber-500/20'
                     : 'bg-[#101626] border border-slate-700/80 text-slate-100 rounded-tl-sm'
                 }`}
               >
@@ -188,13 +188,13 @@ export const EpistemicChat: React.FC<Props> = ({
           type="text"
           value={input}
           onChange={(e) => setInput(e.target.value)}
-          placeholder={`Ask about GPT-6 Astra, Sol 6.1, Claude Opus 5.5, or project ${projectId}...`}
-          className="flex-1 bg-[#101626] border border-amber-500/30 rounded-xl px-4.5 py-3 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-amber-400 focus:ring-1 focus:ring-amber-400"
+          placeholder={`Ask about GPT-6.3 Astra, Sol 6.2, Claude Mythos 5.2, Gemini 4 Carbon, or project ${projectId}...`}
+          className="flex-1 bg-[#101626] border border-amber-500/30 rounded-xl px-4 py-3 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-amber-400 focus:ring-1 focus:ring-amber-400"
         />
         <button
           type="submit"
           disabled={loading || !input.trim()}
-          className="bg-gradient-to-r from-amber-400 via-yellow-400 to-amber-500 hover:from-amber-300 hover:to-amber-400 disabled:opacity-50 text-black px-6 py-3 rounded-xl transition font-black text-sm flex items-center gap-2 shadow-gold-glow cursor-pointer"
+          className="bg-gradient-to-r from-amber-400 via-yellow-400 to-amber-500 hover:from-amber-300 hover:to-amber-400 disabled:opacity-50 text-black px-6 py-3 rounded-xl transition font-black text-sm flex items-center gap-2 shadow-lg shadow-amber-500/20 cursor-pointer"
         >
           <Send className="w-4 h-4" />
           <span>Send</span>

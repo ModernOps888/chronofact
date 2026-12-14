@@ -27,7 +27,7 @@ impl Write for SharedBuf {
 fn test_model_horizon_env_override_valid_and_invalid_fallback() {
     // Embedded data parses and carries the full seed set.
     let embedded = ModelHorizonData::parse(EMBEDDED_MODEL_HORIZON_JSON).expect("embedded data valid");
-    assert_eq!(embedded.models.len(), 26);
+    assert_eq!(embedded.models.len(), 32);
 
     let dir = tempfile::tempdir().unwrap();
 
@@ -84,9 +84,9 @@ fn test_model_horizon_env_override_valid_and_invalid_fallback() {
         (ModelRegistry::new(), source)
     });
     assert_eq!(source, HorizonDataSource::Embedded);
-    let astra = reg.lookup("gpt-6-astra");
+    let astra = reg.lookup("gpt-6.3-astra");
     assert_eq!(astra.vendor, "OpenAI");
-    assert_eq!(astra.official_knowledge_cutoff.to_string(), "2026-04-01");
+    assert_eq!(astra.official_knowledge_cutoff.to_string(), "2026-06-01");
 
     let logs = String::from_utf8(buf.0.lock().unwrap().clone()).unwrap();
     assert!(logs.contains("WARN"), "expected a WARN log line, got: {}", logs);

@@ -469,14 +469,14 @@ pub async fn call_gateway_tool(
         gw_guard.resolve_tool_execution(&payload.name, Some(args_val.clone()))
             .map_err(|e| (StatusCode::NOT_FOUND, e.to_string()))?
     };
-    let result = tokio::time::timeout(std::time::Duration::from_secs(10), target.execute())
+    let raw_result = tokio::time::timeout(std::time::Duration::from_secs(10), target.execute())
         .await
         .map_err(|_| (StatusCode::GATEWAY_TIMEOUT, format!("Upstream tool '{}' timed out after 10s", payload.name)))?
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
     let should_verify = payload.verify_output.unwrap_or(true);
     let verification = if should_verify {
-        let claims = state.claim_extractor.extract_claims(&result.to_string());
+        let claims = state.claim_extractor.extract_claims(&raw_result.to_string());
         if !claims.is_empty() {
             // No sources here: hallucination_risk_index is computed over invariant-checked claims
             // only (0.0 if none contradicted) and is null when no claim could be checked.
@@ -488,6 +488,10 @@ pub async fn call_gateway_tool(
         None
     };
 
+    let result = state
+        .sanitizer
+        .sanitize_external_json(raw_result, &format!("gateway://{}", canonical_name));
+
     if is_read_only {
         state.tool_cache.put(&canonical_name, &args_val, result.clone());
     } else {
@@ -495,7 +499,18 @@ pub async fn call_gateway_tool(
     }
 
     if is_passthrough {
-        Ok((StatusCode::OK, Json(result)))
+        let mut passthrough_val = result;
+        if let Some(ref ver) = verification {
+            if let Some(obj) = passthrough_val.as_object_mut() {
+                obj.insert("verification".to_string(), json!(ver));
+            } else {
+                passthrough_val = json!({
+                    "result": passthrough_val,
+                    "verification": ver
+                });
+            }
+        }
+        Ok((StatusCode::OK, Json(passthrough_val)))
     } else {
         Ok((StatusCode::OK, Json(json!({
             "result": result,

@@ -47,10 +47,16 @@ export const LiveDriftFeed: React.FC<Props> = ({ events, onRefresh }) => {
     setIsRefreshing(false);
   };
 
-  const handleCopy = (id: number, text: string) => {
-    navigator.clipboard.writeText(text);
-    setCopiedId(id);
-    setTimeout(() => setCopiedId(null), 1800);
+  const handleCopy = async (id: number, text: string) => {
+    try {
+      if (navigator?.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+      }
+      setCopiedId(id);
+      setTimeout(() => setCopiedId(null), 1800);
+    } catch {
+      // Clipboard API unavailable in insecure or restricted contexts
+    }
   };
 
   const filteredEvents = useMemo(() => {
@@ -79,11 +85,36 @@ export const LiveDriftFeed: React.FC<Props> = ({ events, onRefresh }) => {
 
   const getVendorBadge = (modelId: string) => {
     const m = modelId.toLowerCase();
-    if (m.includes('claude') || m.includes('opus') || m.includes('sonnet')) {
+    if (
+      m.includes('claude') ||
+      m.includes('opus') ||
+      m.includes('sonnet') ||
+      m.includes('haiku') ||
+      m.includes('mythos') ||
+      m.includes('fable')
+    ) {
       return { vendor: 'Anthropic', color: 'bg-amber-500/20 text-amber-300 border-amber-500/40' };
     }
-    if (m.includes('gpt') || m.includes('astra') || m.includes('sol') || m.includes('o3') || m.includes('o1')) {
+    if (
+      m.includes('gpt') ||
+      m.includes('astra') ||
+      m.includes('sol') ||
+      m.includes('terra') ||
+      m.includes('luna') ||
+      m.includes('o4') ||
+      m.includes('o3') ||
+      m.includes('o1')
+    ) {
       return { vendor: 'OpenAI', color: 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40' };
+    }
+    if (
+      m.includes('gemini') ||
+      m.includes('carbon') ||
+      m.includes('neon') ||
+      m.includes('hydrogen') ||
+      m.includes('argon')
+    ) {
+      return { vendor: 'Google DeepMind', color: 'bg-blue-500/20 text-blue-300 border-blue-500/40' };
     }
     if (m.includes('deepseek')) {
       return { vendor: 'DeepSeek', color: 'bg-cyan-500/20 text-cyan-300 border-cyan-500/40' };
@@ -91,8 +122,8 @@ export const LiveDriftFeed: React.FC<Props> = ({ events, onRefresh }) => {
     if (m.includes('grok')) {
       return { vendor: 'xAI', color: 'bg-purple-500/20 text-purple-300 border-purple-500/40' };
     }
-    if (m.includes('gemini')) {
-      return { vendor: 'Google', color: 'bg-blue-500/20 text-blue-300 border-blue-500/40' };
+    if (m.includes('llama')) {
+      return { vendor: 'Meta', color: 'bg-indigo-500/20 text-indigo-300 border-indigo-500/40' };
     }
     return { vendor: 'ChronoFact Engine', color: 'bg-slate-700/40 text-slate-300 border-slate-600' };
   };
@@ -129,7 +160,7 @@ export const LiveDriftFeed: React.FC<Props> = ({ events, onRefresh }) => {
             <button
               onClick={handleManualRefresh}
               disabled={isRefreshing}
-              className="bg-gradient-to-r from-amber-400 via-yellow-400 to-amber-500 hover:from-amber-300 hover:to-amber-400 text-black px-4 py-2 rounded-xl text-xs font-black flex items-center gap-1.5 transition shadow-gold-glow cursor-pointer"
+              className="bg-gradient-to-r from-amber-400 via-yellow-400 to-amber-500 hover:from-amber-300 hover:to-amber-400 text-black px-4 py-2 rounded-xl text-xs font-black flex items-center gap-1.5 transition shadow-lg shadow-amber-500/20 cursor-pointer"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${isRefreshing ? 'animate-spin' : ''}`} />
               Refresh Feed
@@ -188,7 +219,7 @@ export const LiveDriftFeed: React.FC<Props> = ({ events, onRefresh }) => {
             onClick={() => setActiveFilter('all')}
             className={`px-3 py-1.5 rounded-lg text-xs font-mono font-bold transition whitespace-nowrap ${
               activeFilter === 'all'
-                ? 'bg-amber-400 text-black shadow-gold-glow'
+                ? 'bg-amber-400 text-black shadow-md shadow-amber-500/20'
                 : 'bg-[#121727] text-slate-400 hover:text-white border border-slate-800'
             }`}
           >
@@ -198,7 +229,7 @@ export const LiveDriftFeed: React.FC<Props> = ({ events, onRefresh }) => {
             onClick={() => setActiveFilter('ide')}
             className={`px-3 py-1.5 rounded-lg text-xs font-mono font-bold transition flex items-center gap-1.5 whitespace-nowrap ${
               activeFilter === 'ide'
-                ? 'bg-amber-400 text-black shadow-gold-glow'
+                ? 'bg-amber-400 text-black shadow-md shadow-amber-500/20'
                 : 'bg-[#121727] text-slate-400 hover:text-white border border-slate-800'
             }`}
           >
@@ -272,7 +303,7 @@ export const LiveDriftFeed: React.FC<Props> = ({ events, onRefresh }) => {
                   isContradiction
                     ? 'border-rose-500/40 shadow-rose-950/20'
                     : isIde
-                    ? 'border-amber-400/40 shadow-gold-glow/20'
+                    ? 'border-amber-400/40 shadow-amber-500/10'
                     : 'border-slate-800 hover:border-amber-500/30'
                 }`}
               >

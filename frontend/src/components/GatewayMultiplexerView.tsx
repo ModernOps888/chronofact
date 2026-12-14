@@ -81,7 +81,7 @@ export const GatewayMultiplexerView: React.FC<Props> = () => {
                 Spec 2025-03-26
               </span>
               <span className="text-xs px-2.5 py-0.5 rounded-full bg-amber-500/10 text-amber-300 border border-amber-400/30 font-bold">
-                57/57 Tests Passing
+                v1.5.0 Verified
               </span>
             </h2>
             <p className="text-slate-400 text-sm mt-1">
@@ -94,7 +94,7 @@ export const GatewayMultiplexerView: React.FC<Props> = () => {
               onClick={() => setPassthroughActive(!passthroughActive)}
               className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-mono font-bold transition-all border ${
                 passthroughActive
-                  ? 'bg-amber-500/20 text-amber-300 border-amber-400/50 shadow-gold-glow'
+                  ? 'bg-amber-500/20 text-amber-300 border-amber-400/50 shadow-lg shadow-amber-500/20'
                   : 'bg-[#101626] text-slate-400 border-slate-700 hover:text-slate-200'
               }`}
             >

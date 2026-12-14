@@ -38,8 +38,8 @@ impl TemporalScanner {
                     Regex::new(r"\b(20[2-3][0-9])\b").unwrap(),
                     Regex::new(r"\bv?(\d+\.\d+(\.\d+)?(-[a-zA-Z0-9.]+)?)\b").unwrap(),
                     Regex::new(r"(?i)\b(latest|newest|recently|current|this year|this quarter|last month|(?:in the )?last few (?:days|weeks|months)|changelog|roadmap|release[ds]?|ship(?:ped)? yet|started yet|landed|announced|disclosed|cve[s]?|beta|stable version|next edition|default now|enforcement|deprecat(ed|ion)?|breaking change[s]?|what'?s new|what is new|new features?|knowledge cutoff|cutoff|training freeze|weight freeze|context window|computer use)\b").unwrap(),
-                    Regex::new(r"(?i)\b(claude|gpt-?[456o]?|gemini(-?[34](\.[0-9])?(-?(flash|pro|ultra|argon))?)?|gemini-?4-?argon|astra-?6|astr-?6|sol-?6(\.1)?|deepseek|llama|opus(-?5(\.5)?)?|sonnet(-?5(\.5)?)?|haiku|grok(-?[1234](\.[0-9])?)?|xai|openai|anthropic|deepmind|meta|o[134](-mini)?|react|next\.?js|vite|rust|rustc|rustup|cargo|tokio|axum|actix|serde|reqwest|sqlx|diesel|polars|tauri|bevy|tracing|clap|python|pip|uv|pydantic|fastapi|django|flask|torch|pytorch|tensorflow|numpy|pandas|scipy|scikit-learn|langchain|llamaindex|transformers|huggingface|celery|sqlalchemy|alembic|node\.?js|typescript|javascript|bun|deno|tailwind|kubernetes|docker|astro|arxiv|biorxiv|swe-bench|mmlu|gpqa|sota|benchmark|rlhf|dpo|grpo|zig|svelte(kit)?|vue|angular|nuxt|remix|solid-?js|htmx|drizzle|prisma|zod|vitest|jest|playwright|cypress|golang|kotlin|swift(ui)?|flutter|dart|elixir|laravel|rails|spring boot|terraform|ansible|postgres(ql)?|redis|valkey|mongodb|kafka|nginx|openssl|ubuntu|eu ai act|webpack|esbuild|rollup|eslint|biome|turbopack|rspack|hono|fastify|ollama|langgraph|go\s?1\.\d{1,2}(\.\d+)?)\b").unwrap(),
-                    Regex::new(r"(?i)\b(claude(-|\s)?3([.-][57])?(-|\s)?(sonnet|haiku|opus)|sonnet(-|\s)?3([.-][57])|opus(-|\s)?3|grok(-|\s)?[123](\.0|\.5)?|gpt(-|\s)?4(o|-turbo|-mini)?)\b").unwrap(),
+                    Regex::new(r"(?i)\b(claude|gpt-?[456o]?(\.[123])?|gemini(-?[234](\.[058])?(-?(flash|pro|ultra|argon|carbon|neon|hydrogen|live))?)?|gemini-?4-?(argon|carbon|neon|hydrogen)|astra-?6(\.[23])?|astr-?6|sol-?6(\.[12])?|terra-?6(\.1)?|luna-?6|mythos(-?5(\.2)?)?|fable(-?5(\.2)?)?|deepseek(-?v4(-?pro|-?1)?)?|llama-?4?|opus(-?[45](\.[15])?)?|sonnet(-?5(\.5)?)?|haiku(-?5(\.5)?)?|grok(-?[1234](\.[0-9])?)?|xai|openai|anthropic|deepmind|meta|o[134](-(pro|mini))?|react|next\.?js|vite|rust|rustc|rustup|cargo|tokio|axum|actix|serde|reqwest|sqlx|diesel|polars|tauri|bevy|tracing|clap|python|pip|uv|pydantic|fastapi|django|flask|torch|pytorch|tensorflow|numpy|pandas|scipy|scikit-learn|langchain|llamaindex|transformers|huggingface|celery|sqlalchemy|alembic|node\.?js|typescript|javascript|bun|deno|tailwind|kubernetes|docker|astro|arxiv|biorxiv|swe-bench|mmlu|gpqa|sota|benchmark|rlhf|dpo|grpo|zig|svelte(kit)?|vue|angular|nuxt|remix|solid-?js|htmx|drizzle|prisma|zod|vitest|jest|playwright|cypress|golang|kotlin|swift(ui)?|flutter|dart|elixir|laravel|rails|spring boot|terraform|ansible|postgres(ql)?|redis|valkey|mongodb|kafka|nginx|openssl|ubuntu|eu ai act|webpack|esbuild|rollup|eslint|biome|turbopack|rspack|hono|fastify|ollama|langgraph|go\s?1\.\d{1,2}(\.\d+)?)\b").unwrap(),
+                    Regex::new(r"(?i)\b(claude(-|\s)?3([.-][57])?(-|\s)?(sonnet|haiku|opus)|sonnet(-|\s)?3([.-][57])|opus(-|\s)?3|claude(-|\s)?opus(-|\s)?4([.-]1)?|opus(-|\s)?4([.-]1)?|grok(-|\s)?[123](\.0|\.5)?|gpt(-|\s)?4(o|-turbo|-mini)?|gpt(-|\s)?5(-mini|-nano)?|o[13](-pro|-mini)?|o4-mini|gemini(-|\s)?2(\.[05])?((-|\s)?(pro|flash|live))?|gemini(-|\s)?4(-|\s)?argon)\b").unwrap(),
                     Regex::new(r"(?i)\b(how to|how do i|implement|best practice|pattern|architecture|setup|config|migration|migrate|migrating|upgrading|installing|breaking change|upgrade|install|dependency|package|crate|library|framework|module|api|sdk|cli|vendor|owner|who made|who developed)\b").unwrap(),
                 )
             })
@@ -130,13 +130,22 @@ impl TemporalScanner {
         for mat in self.outdated_model_regex.find_iter(query) {
             let matched_str = mat.as_str().to_lowercase();
             let note = if matched_str.contains("3.5") || matched_str.contains("3-5") {
-                format!("'{}' is officially RETIRED (EOL Oct 2025). Active successor: Claude Sonnet 5.5 / Opus 5.5", mat.as_str())
+                format!("'{}' is officially RETIRED (EOL Oct 2025). Active successor: Claude Mythos 5.2 / Claude Sonnet 5.5 / Opus 5.5", mat.as_str())
             } else if matched_str.contains("3.7") || matched_str.contains("3-7") {
-                format!("'{}' is DEPRECATED and superseded by Claude 5.5 generation.", mat.as_str())
+                format!("'{}' is DEPRECATED/RETIRED and superseded by Claude Mythos 5.2 and Claude 5.5 generation.", mat.as_str())
+            } else if matched_str.contains("4-1") || matched_str.contains("4.1") {
+                format!("'{}' is RETIRED (EOL). Active successor: Claude Mythos 5.2 / Claude Opus 5.5.", mat.as_str())
+            } else if matched_str.contains("argon") {
+                format!("'{}' is RETIRING Dec 15, 2026. Active successor: Gemini 4 Carbon (gemini-4-carbon) or Gemini 4 Neon.", mat.as_str())
+            } else if matched_str.contains("gemini") && matched_str.contains('2') {
+                format!("'{}' is RETIRED (EOL). Active successor: Gemini 4 Carbon / Gemini 4 Neon / Gemini 3.8 Flash.", mat.as_str())
             } else if matched_str.contains("grok") && (matched_str.contains('3') || matched_str.contains('2') || matched_str.contains('1')) {
-                format!("'{}' is SUPERSEDED by Grok 4 and Grok 4.7 (Sep 2026).", mat.as_str())
-            } else if matched_str.contains("gpt-4") || matched_str.contains("gpt 4") || matched_str.contains("gpt4") {
-                format!("'{}' is legacy generation. Current OpenAI frontier is GPT-6 Astra, GPT-6.1 Sol, GPT-5, and o3.", mat.as_str())
+                format!("'{}' is SUPERSEDED by Grok 4.7 (Sep 2026).", mat.as_str())
+            } else if matched_str.contains("gpt-4") || matched_str.contains("gpt 4") || matched_str.contains("gpt4")
+                || matched_str.contains("gpt-5") || matched_str.contains("gpt 5")
+                || matched_str.starts_with("o1") || matched_str.starts_with("o3") || matched_str.starts_with("o4")
+            {
+                format!("'{}' is EOL/legacy generation. Current OpenAI frontier is GPT-6.3 Astra, GPT-6.2 Astra, GPT-6.2 Sol, GPT-6.1 Terra, and GPT-6 Luna.", mat.as_str())
             } else {
                 format!("'{}' is a legacy/superseded model version.", mat.as_str())
             };
@@ -175,18 +184,25 @@ impl TemporalScanner {
             if c.is_empty() {
                 continue;
             }
+            let is_datastax_astra = c.contains("datastax") || c.contains("astra db") || c.contains("astradb");
             let has_openai_frontier =
-                c.contains("astra 6")
-                    || c.contains("astra-6")
-                    || c.contains("astra6")
-                    || c.contains("gpt-6-astra")
-                    || c.contains("gpt 6 astra")
-                    || c.contains("sol 6")
-                    || c.contains("astr 6")
-                    || c.contains("sol-6");
+                !is_datastax_astra && (
+                    c.contains("astra 6")
+                        || c.contains("astra-6")
+                        || c.contains("astra6")
+                        || c.contains("gpt-6")
+                        || c.contains("gpt 6")
+                        || c.contains("sol 6")
+                        || c.contains("astr 6")
+                        || c.contains("sol-6")
+                        || c.contains("terra 6")
+                        || c.contains("terra-6")
+                        || c.contains("luna 6")
+                        || c.contains("luna-6")
+                );
             let has_claude_frontier =
-                c.contains("claude") || c.contains("opus 5") || c.contains("sonnet 5");
-            let has_gemini_model = c.contains("gemini") || c.contains("gemini-4-argon") || c.contains("gemini 4 argon");
+                c.contains("claude") || c.contains("opus 5") || c.contains("sonnet 5") || c.contains("mythos 5") || c.contains("fable 5") || c.contains("haiku 5");
+            let has_gemini_model = c.contains("gemini") || c.contains("gemini-4-argon") || c.contains("gemini 4 argon") || c.contains("gemini-4-carbon") || c.contains("gemini 4 carbon");
             let has_grok_model = c.contains("grok");
             let has_llama_model = c.contains("llama");
 
@@ -213,7 +229,7 @@ impl TemporalScanner {
                         || c.contains("o4"));
                 let foreign_meta = c.contains("meta") && !has_llama_model;
                 if foreign_google || foreign_openai || foreign_meta {
-                    let note = "FACTUAL CONTRADICTION WARNING: Claude models (Opus 5.5, Sonnet 5.5) are developed by Anthropic, NOT Google, OpenAI, or Meta.".to_string();
+                    let note = "FACTUAL CONTRADICTION WARNING: Claude models (Mythos 5.2, Fable 5.2, Opus 5.5, Sonnet 5.5, Haiku 5.5) are developed by Anthropic, NOT Google, OpenAI, or Meta.".to_string();
                     if !outdated_models_flagged.contains(&note) {
                         outdated_models_flagged.push(note);
                     }
@@ -231,7 +247,7 @@ impl TemporalScanner {
                 let foreign_meta = c.contains("meta") && !has_llama_model;
                 let foreign_xai = c.contains("xai") && !has_grok_model;
                 if foreign_openai || foreign_anthropic || foreign_meta || foreign_xai {
-                    let note = "FACTUAL CONTRADICTION WARNING: Gemini models (including Gemini 4 Argon) are developed by Google DeepMind, NOT OpenAI, Anthropic, Meta, or xAI.".to_string();
+                    let note = "FACTUAL CONTRADICTION WARNING: Gemini models (Gemini 4 Carbon/Neon/Hydrogen, retiring Argon, 3.8 Flash) are developed by Google DeepMind, NOT OpenAI, Anthropic, Meta, or xAI.".to_string();
                     if !outdated_models_flagged.contains(&note) {
                         outdated_models_flagged.push(note);
                     }
@@ -297,16 +313,29 @@ impl TemporalScanner {
         // 2025-2026 post-freeze frontier AI model entities inherently carry temporal horizon risk
         let has_frontier_ai_entity = detected_entities.iter().any(|e| {
             e.contains("gpt-6")
+                || e.contains("gpt-5")
                 || e.contains("astra")
                 || e.contains("astr")
                 || e.contains("sol")
+                || e.contains("terra")
+                || e.contains("luna")
                 || e.contains("argon")
+                || e.contains("carbon")
+                || e.contains("neon")
+                || e.contains("hydrogen")
                 || e.contains("gemini-4")
                 || e.contains("gemini 4")
+                || e.contains("gemini-2")
+                || e.contains("mythos")
+                || e.contains("fable")
                 || e.contains("opus")
                 || e.contains("sonnet")
+                || e.contains("haiku")
                 || e.contains("grok-4")
                 || e.contains("grok 4")
+                || e.contains("deepseek-v4")
+                || e.contains("llama-4")
+                || e.starts_with("o1")
                 || e.starts_with("o3")
                 || e.starts_with("o4")
         });

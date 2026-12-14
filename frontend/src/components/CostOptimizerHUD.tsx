@@ -171,7 +171,7 @@ export const CostOptimizerHUD: React.FC<Props> = () => {
               <button
                 onClick={handleSimulateRouting}
                 disabled={routingInProgress}
-                className="px-5 py-3 bg-gradient-to-r from-amber-400 via-yellow-400 to-amber-500 hover:from-amber-300 hover:to-amber-400 text-black font-black text-sm font-mono rounded-xl transition-all shadow-gold-glow flex items-center gap-2 whitespace-nowrap"
+                className="px-5 py-3 bg-gradient-to-r from-amber-400 via-yellow-400 to-amber-500 hover:from-amber-300 hover:to-amber-400 text-black font-black text-sm font-mono rounded-xl transition-all shadow-lg shadow-amber-500/20 flex items-center gap-2 whitespace-nowrap"
               >
                 {routingInProgress ? (
                   <RefreshCw className="w-4 h-4 animate-spin" />

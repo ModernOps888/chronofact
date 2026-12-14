@@ -18,12 +18,14 @@ fn test_known_model_lookup_and_horizons() {
 
     let astra = registry.lookup("astr-6");
     assert_eq!(astra.vendor, "OpenAI");
-    assert!(astra.display_name.contains("Astra 6"));
+    assert_eq!(astra.model_id, "gpt-6.3-astra");
+    assert!(astra.display_name.contains("Astra"));
     assert!(astra.is_frontier);
 
     let sol = registry.lookup("sol 6.1");
     assert_eq!(sol.vendor, "OpenAI");
-    assert!(sol.display_name.contains("Sol 6.1"));
+    assert_eq!(sol.model_id, "gpt-6.2-sol");
+    assert!(sol.display_name.contains("Sol"));
     assert!(sol.is_frontier);
 
     let gemini = registry.lookup("gemini-3-8-flash");
@@ -37,11 +39,23 @@ fn test_known_model_lookup_and_horizons() {
 
     let o3 = registry.lookup("o3-mini");
     assert_eq!(o3.vendor, "OpenAI");
-    assert!(o3.is_frontier);
+    assert!(!o3.is_frontier); // EOL
 
     let gpt5 = registry.lookup("gpt-5");
     assert_eq!(gpt5.vendor, "OpenAI");
-    assert!(gpt5.is_frontier);
+    assert!(!gpt5.is_frontier); // EOL
+
+    let carbon = registry.lookup("gemini-4-carbon");
+    assert_eq!(carbon.vendor, "Google DeepMind");
+    assert!(carbon.is_frontier);
+
+    let mythos = registry.lookup("claude-mythos-5-2");
+    assert_eq!(mythos.vendor, "Anthropic");
+    assert!(mythos.is_frontier);
+
+    let argon = registry.lookup("gemini-4-argon");
+    assert!(argon.status.contains("Retiring"));
+    assert!(!argon.is_frontier);
 }
 
 #[test]

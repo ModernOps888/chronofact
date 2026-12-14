@@ -559,12 +559,13 @@ async fn test_issue1_followup_point2_passthrough_and_argument_sanitization() {
     assert!(resp.error.is_none());
     let res_obj = resp.result.expect("result object");
 
-    // Must return raw content array directly, not wrapped in JSON string with result/cache_hit/verification
+    // Must return MCP content array directly (not wrapped in {"result": ...}), while sanitizing untrusted output
     assert_eq!(res_obj["isError"], false);
-    assert_eq!(
-        res_obj["content"][0]["text"],
-        "{\"upstream_key\":\"unwrapped_value\"}",
-        "Passthrough mode must return raw upstream content without wrapping"
+    let direct_text = res_obj["content"][0]["text"].as_str().unwrap_or("");
+    assert!(
+        direct_text.contains("<untrusted_external_evidence") && direct_text.contains("{\"upstream_key\":\"unwrapped_value\"}"),
+        "Passthrough mode must sanitize upstream text inside untrusted_external_evidence without result-envelope wrapping, got: {}",
+        direct_text
     );
 
     // Test B: gateway_call_tool with passthrough: true
@@ -586,7 +587,12 @@ async fn test_issue1_followup_point2_passthrough_and_argument_sanitization() {
     assert!(resp_gw.error.is_none());
     let res_gw_obj = resp_gw.result.expect("result object");
     assert_eq!(res_gw_obj["isError"], false);
-    assert_eq!(res_gw_obj["content"][0]["text"], "{\"upstream_key\":\"unwrapped_value\"}");
+    let gw_text = res_gw_obj["content"][0]["text"].as_str().unwrap_or("");
+    assert!(
+        gw_text.contains("<untrusted_external_evidence") && gw_text.contains("{\"upstream_key\":\"unwrapped_value\"}"),
+        "gateway_call_tool passthrough must sanitize upstream text, got: {}",
+        gw_text
+    );
 }
 
 #[test]
