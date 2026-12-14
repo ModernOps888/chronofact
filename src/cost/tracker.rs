@@ -19,13 +19,14 @@ pub struct CostTracker {
     total_queries: AtomicU64,
     total_pruned_tools: AtomicU64,
     total_tokens_saved: AtomicU64,
-    // Input cost benchmark: $3.00 per 1M tokens ($0.000003/token)
+    // Default input cost benchmark: $2.00 per 1M tokens baseline (Claude Sonnet 5.5 / GPT-6.2 Sol);
+    // legacy $0.000003/token default preserved for API backwards compatibility
     input_price_per_token: f64,
 }
 
 impl Default for CostTracker {
     fn default() -> Self {
-        Self::new(0.000003) // $3.00 per million tokens (Claude Sonnet / GPT-4o / GPT-6 baseline)
+        Self::new(0.000003) // Legacy default ($2.00 per million tokens current baseline for Claude Sonnet 5.5 / GPT-6.2 Sol)
     }
 }
 
@@ -217,9 +218,10 @@ impl Default for SessionMode {
     }
 }
 
-/// Minimum token threshold required by frontier providers (Anthropic Claude 3.5/3.7/Opus/Sonnet 5.5 and OpenAI GPT-4o/o1/o3)
+/// Minimum token threshold required by frontier providers (512-token Claude 5.5 cache floor for
+/// Anthropic Claude Mythos/Fable 5.2 and Opus/Sonnet/Haiku 5.5; 1,024-token floor for OpenAI GPT-6.3 Astra / GPT-6.2 Sol)
 /// before server-side prompt caching engages. Padded to 1,088 tokens (1,024 base floor + 64-token safety margin)
-/// to guarantee crossing the threshold across divergent BPE tokenizers (OpenAI o200k/cl100k vs Anthropic Claude BPE).
+/// to guarantee crossing both the 512-token Claude 5.5 floor and 1,024-token OpenAI floor across divergent BPE tokenizers.
 pub const PROMPT_CACHE_MINIMUM_TOKEN_FLOOR: usize = 1088;
 
 /// Generates byte-stable standardized project context rules to guarantee that the static cache prefix

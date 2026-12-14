@@ -1,11 +1,23 @@
 # ⚡ Project ChronoFact: The 4-Pillar Epistemic AI Backbone
 > **A High-Performance Rust Microservice, MCP Server, and React 19 Cockpit Combating Model Training Freezes, Hallucinations, Cross-Session Amnesia, and Token Cost Bleed.**
 
-[![Release: v1.5.0](https://img.shields.io/badge/release-v1.5.0-emerald.svg)](https://github.com/ModernOps888/chronofact/releases/tag/v1.5.0)
+[![Release: v1.5.1](https://img.shields.io/badge/release-v1.5.1-emerald.svg)](https://github.com/ModernOps888/chronofact/releases/tag/v1.5.1)
 [![Rust 1.80+](https://img.shields.io/badge/rust-1.80%2B-orange.svg)](https://www.rust-lang.org)
 [![CI Tests: 140/140 Passed](https://img.shields.io/badge/ci%20tests-140%2F140%20passed-brightgreen.svg)](https://github.com/ModernOps888/chronofact/actions)
 [![Security: Self-Assessed](https://img.shields.io/badge/security-self--assessed%20controls-blue.svg)](docs/SECURITY_AUDIT.md)
 [![MCP Protocol v1](https://img.shields.io/badge/mcp-compliant-purple.svg)](https://modelcontextprotocol.io)
+
+---
+
+## What's New in v1.5.1 (Dec 14, 2026 Model Horizon Refresh & MCP Wire Sync)
+
+- **Model Horizon & EOL Calibration (`data/model_horizon.json`)**:
+  - Updated verified public release dates for `gpt-6.3-astra` (`2026-12-11`), `gpt-6.2-astra` (`2026-11-17`), `gpt-6.2-sol` (`2026-11-17`), `claude-mythos-5-2` (`2026-11-09`), `claude-fable-5-2` (`2026-11-09`), `claude-haiku-5-5` (`2026-10-07`), `gemini-4-neon` (`2026-11-18`), and `gemini-4-hydrogen` (`2026-11-12`).
+  - Added retired and retiring models (`claude-sonnet-4-5` retired `2026-11-30`, `gpt-5-pro` retired `2026-12-11`, `gemini-3.6-flash` retired `2026-11-19`, `gpt-4.1` retiring `2027-01-14`, `gemini-3.7-flash` retiring `2027-01-28`) and separated `llama-3-3-70b` from `llama-4` into its own superseded entry.
+- **Cost & Prompt Cache Documentation (`src/cost/tracker.rs`)**:
+  - Refreshed baseline cost comments (`$2.00` per 1M tokens for `Claude Sonnet 5.5` / `GPT-6.2 Sol`) and documented the `512`-token Claude 5.5 prompt cache floor alongside the `1,024`-token OpenAI floor.
+- **MCP Wire Protocol Compatibility**:
+  - Explicitly documented **MCP 2025-03-26** (with **2024-11-05** fallback) wire protocol negotiation across `McpServer` and upstream gateway multiplexing.
 
 ---
 
@@ -198,7 +210,7 @@ Self-assessed defensive engineering controls verified via automated test suite i
 
 ## 🛠️ Antigravity MCP Server Integration
 
-ChronoFact is built to run directly as an Antigravity MCP Server.
+ChronoFact is built to run directly as an Antigravity MCP Server. It negotiates **MCP 2025-03-26** on the wire (with automatic **2024-11-05** fallback for legacy MCP clients).
 
 ### MCP Configuration
 Place the following in your Antigravity or MCP client configuration (`mcp_config.json`):
@@ -431,7 +443,7 @@ npm run build
 
 ## 📜 License & Compliance
 
-Project ChronoFact is released under the **MIT License**. Compliant with Model Context Protocol (MCP) specifications and modern agentic engineering standards.
+Project ChronoFact is released under the **MIT License**. Wire-compatible with Model Context Protocol (**MCP 2025-03-26**, with **2024-11-05** fallback) and modern agentic engineering standards.
 ---
 
 ## Live Telemetry Lab & Infinity Tech Stack Ecosystem

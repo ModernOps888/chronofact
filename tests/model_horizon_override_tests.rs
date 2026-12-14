@@ -27,7 +27,7 @@ impl Write for SharedBuf {
 fn test_model_horizon_env_override_valid_and_invalid_fallback() {
     // Embedded data parses and carries the full seed set.
     let embedded = ModelHorizonData::parse(EMBEDDED_MODEL_HORIZON_JSON).expect("embedded data valid");
-    assert_eq!(embedded.models.len(), 32);
+    assert_eq!(embedded.models.len(), 38);
 
     let dir = tempfile::tempdir().unwrap();
 
