@@ -25,8 +25,8 @@ impl RateLimiter {
         }
     }
 
-    pub fn acquire(&self, amount: f64) -> bool {
-        if !amount.is_finite() || amount <= 0.0 {
+    pub fn acquire(&self, tokens: f64) -> bool {
+        if !tokens.is_finite() || tokens <= 0.0 {
             return false;
         }
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -37,8 +37,8 @@ impl RateLimiter {
         // Refill tokens
         state.tokens = (state.tokens + elapsed * state.refill_rate_per_sec).min(state.max_tokens);
 
-        if state.tokens >= amount {
-            state.tokens -= amount;
+        if state.tokens >= tokens {
+            state.tokens -= tokens;
             true
         } else {
             false

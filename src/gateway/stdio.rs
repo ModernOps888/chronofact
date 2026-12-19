@@ -52,21 +52,28 @@ impl StdioConnection {
         let mut cmd = tokio::process::Command::new(command);
         cmd.args(&config.args);
 
-        // Scrub sensitive parent credentials before inheriting/applying server-specific env
-        for sensitive_key in [
-            "TAVILY_API_KEY",
-            "BRAVE_API_KEY",
-            "OPENROUTER_API_KEY",
-            "OPENAI_API_KEY",
-            "ANTHROPIC_API_KEY",
-            "CHRONOFACT_ATTESTATION_KEY",
-            "SPINE_ATTESTATION_KEY",
-            "AWS_SECRET_ACCESS_KEY",
-            "AWS_SESSION_TOKEN",
-            "GITHUB_TOKEN",
-            "GH_TOKEN",
+        // Strict minimal env allowlist: clear host environment so NO parent API keys or tokens
+        // (BRAVE_SEARCH_API_KEY, SERPAPI_API_KEY, GEMINI_API_KEY, OPENROUTER_API_KEY, etc.) leak
+        // into spawned upstream MCP servers; then apply explicit server-specific `config.env`.
+        cmd.env_clear();
+        for safe_key in [
+            "PATH",
+            "SYSTEMROOT",
+            "COMSPEC",
+            "WINDIR",
+            "OS",
+            "PATHEXT",
+            "TEMP",
+            "TMP",
+            "USERPROFILE",
+            "HOME",
+            "LANG",
+            "LC_ALL",
+            "NODE_ENV",
         ] {
-            cmd.env_remove(sensitive_key);
+            if let Ok(val) = std::env::var(safe_key) {
+                cmd.env(safe_key, val);
+            }
         }
 
         for (k, v) in &config.env {
@@ -383,14 +390,23 @@ async fn reader_loop(
             break;
         }
 
-        // If line exceeded MAX_STDIO_LINE_BYTES without reaching '\n', drain remaining bytes until '\n'
+        // If line exceeded MAX_STDIO_LINE_BYTES without reaching '\n', drain remaining bytes in bounded chunks
+        // (prevents unbounded OOM allocation from malicious newline-free stdout streams).
         if bytes_read as u64 == MAX_STDIO_LINE_BYTES && !buf.ends_with(b"\n") {
             warn!(
-                "[{}] Oversized stdio frame (>16MB) truncated; draining remainder until newline",
+                "[{}] Oversized stdio frame (>16MB) truncated; draining remainder in bounded chunks",
                 server_name
             );
-            let mut discard = Vec::new();
-            let _ = reader.read_until(b'\n', &mut discard).await;
+            let mut discard = Vec::with_capacity(64 * 1024);
+            loop {
+                discard.clear();
+                match (&mut reader).take(64 * 1024).read_until(b'\n', &mut discard).await {
+                    Ok(0) => break,
+                    Ok(_) if discard.ends_with(b"\n") => break,
+                    Ok(_) => continue,
+                    Err(_) => break,
+                }
+            }
             continue;
         }
 

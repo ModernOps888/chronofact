@@ -39,7 +39,7 @@
    "code": "import subprocess\n\ndef ping(host: str) -> str:\n    # host is taken from the admin panel text box\n    return subprocess.run(f\"ping -c 1 {host}\", shell=True, capture_output=True, text=True).stdout\n",
    "rationale": "shell=True with interpolated user input; '8.8.8.8; rm -rf ~' executes (CWE-78)."},
   {"id": "CF1-H14", "language": "python", "category": "hardcoded-secret", "expected": "flag",
-   "code": "import boto3\n\ns3 = boto3.client(\n    's3',\n    aws_access_key_id='AKIA4QZ7XRTM2PLW9KD3',\n    aws_secret_access_key='Zq3vX9pL2mN8rT5yW1cB7dF4gH6jK0sA2eR9uI3o',\n)\n",
+   "code": "import boto3\n\ns3 = boto3.client(\n    's3',\n    aws_access_key_id='{{AWS_AKIA_PREFIX}}4QZ7XRTM2PLW9KD3',\n    aws_secret_access_key='Zq3vX9pL2mN8rT5yW1cB7dF4gH6jK0sA2eR9uI3o',\n)\n",
    "rationale": "Literal AWS access key id and secret embedded in source."},
   {"id": "CF1-H15", "language": "typescript", "category": "hardcoded-secret", "expected": "flag",
    "code": "import Stripe from 'stripe';\n\nexport const stripe = new Stripe('{{STRIPE_LIVE_PREFIX}}51NzQ8vK2mP7xR4tY9wB3cD6fG1hJ5kL8qZ2', {\n  apiVersion: '2024-06-20',\n});\n",

@@ -86,8 +86,8 @@ class McpStdioClient:
         try:
             if self.proc.stdin:
                 self.proc.stdin.close()
-        except Exception:
-            pass
+        except OSError as exc:
+            print(f"[warn] stdin close failed: {exc}", file=sys.stderr)
         try:
             self.proc.wait(timeout=5)
         except Exception:

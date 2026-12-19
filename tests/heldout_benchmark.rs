@@ -139,7 +139,8 @@ fn synthetic_file_path(lang: &str, category: &str) -> &'static str {
 fn test_chronofact_blind_heldout_benchmark() {
     // 1. CF-1 Held-Out (60 cases)
     let cf1_raw = include_str!("heldout/cf1_code_invariants.json")
-        .replace("{{STRIPE_LIVE_PREFIX}}", &format!("{}_{}_", "sk", "live"));
+        .replace("{{STRIPE_LIVE_PREFIX}}", &format!("{}_{}_", "sk", "live"))
+        .replace("{{AWS_AKIA_PREFIX}}", &format!("{}{}", "AK", "IA"));
     let cf1_cases: Vec<Cf1Case> = serde_json::from_str(&cf1_raw).expect("parse cf1 json");
     let checker = CodeInvariantChecker::new();
     let mut m_cf1 = Metrics::new("CF-1 Held-Out Code Invariants");

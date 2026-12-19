@@ -54,8 +54,9 @@ export const LiveDriftFeed: React.FC<Props> = ({ events, onRefresh }) => {
       }
       setCopiedId(id);
       setTimeout(() => setCopiedId(null), 1800);
-    } catch {
+    } catch (err) {
       // Clipboard API unavailable in insecure or restricted contexts
+      console.warn('Clipboard copy unavailable:', err);
     }
   };
 

@@ -277,14 +277,18 @@ impl GatewayMultiplexer {
         Ok((locked, death_rx))
     }
 
-    /// Register and connect to a single upstream server dynamically
+    /// Register and connect to a single upstream server from trusted static config files
     pub async fn register_and_connect(&mut self, mut config: UpstreamServerConfig) {
         config.expand_env();
         let name = config.name.clone();
 
-        let (tools, resources, prompts, connected) = if config.url.is_some() {
-            // HTTP transport
-            self.discover_http(&config).await
+        let (tools, resources, prompts, connected) = if let Some(ref url) = config.url {
+            if let Err(e) = crate::SecurityValidator::validate_outbound_url(url) {
+                warn!("SSRF firewall blocked static HTTP server '{}': {}", name, e);
+                (Vec::new(), Vec::new(), Vec::new(), false)
+            } else {
+                self.discover_http(&config).await
+            }
         } else if config.command.is_some() {
             // Stdio transport
             let req_timeout = Duration::from_secs(config.request_timeout_secs.unwrap_or(30));
@@ -294,6 +298,35 @@ impl GatewayMultiplexer {
             warn!("Server '{}' lacks both 'command' and 'url' configuration", name);
             (Vec::new(), Vec::new(), Vec::new(), false)
         };
+
+        self.commit_discovered_server(config, tools, resources, prompts, connected);
+    }
+
+    /// Discovers an HTTP upstream server WITHOUT calling `expand_env()` (safe for HTTP API callers).
+    pub async fn discover_http_untrusted(
+        &self,
+        config: &UpstreamServerConfig,
+    ) -> (Vec<ToolDefinition>, Vec<ResourceDefinition>, Vec<PromptDefinition>, bool) {
+        let Some(ref url) = config.url else {
+            return (Vec::new(), Vec::new(), Vec::new(), false);
+        };
+        if let Err(e) = crate::SecurityValidator::validate_outbound_url(url) {
+            warn!("SSRF firewall blocked untrusted HTTP server '{}': {}", config.name, e);
+            return (Vec::new(), Vec::new(), Vec::new(), false);
+        }
+        self.discover_http(config).await
+    }
+
+    /// Commits already-discovered upstream metadata under a brief write lock.
+    pub fn commit_discovered_server(
+        &mut self,
+        config: UpstreamServerConfig,
+        tools: Vec<ToolDefinition>,
+        resources: Vec<ResourceDefinition>,
+        prompts: Vec<PromptDefinition>,
+        connected: bool,
+    ) {
+        let name = config.name.clone();
 
         if connected {
             info!(

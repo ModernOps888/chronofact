@@ -56,6 +56,14 @@ async fn security_headers_middleware(req: Request, next: Next) -> Response {
         header::HeaderName::from_static("referrer-policy"),
         header::HeaderValue::from_static("no-referrer"),
     );
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        header::HeaderValue::from_static("default-src 'self'; frame-ancestors 'none'; object-src 'none'"),
+    );
+    headers.insert(
+        header::CACHE_CONTROL,
+        header::HeaderValue::from_static("no-store"),
+    );
     resp
 }
 
@@ -85,9 +93,10 @@ impl ApiServer {
                     parsed.host_str(),
                     Some("localhost") | Some("127.0.0.1") | Some("[::1]")
                 );
+                // Strictly allow only ChronoFact's own local UI (:5173) and API (:3030) origins
                 let port_ok = parsed
                     .port()
-                    .map_or(false, |p| matches!(p, 3000 | 3030 | 3333 | 4173 | 5173 | 8080));
+                    .map_or(false, |p| matches!(p, 3030 | 5173));
                 host_ok && port_ok
             }))
             .allow_methods(Any)
@@ -111,8 +120,8 @@ impl ApiServer {
             .route("/api/gateway/tools", get(list_gateway_tools))
             .route("/api/gateway/call", post(call_gateway_tool))
             .layer(middleware::from_fn(security_headers_middleware))
-            .layer(middleware::from_fn(loopback_host_guard))
             .layer(cors)
+            .layer(middleware::from_fn(loopback_host_guard))
             .with_state(self.state.clone())
     }
 

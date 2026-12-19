@@ -956,20 +956,30 @@ impl McpServer {
                     model_id: "claim-verifier".to_string(),
                     query: safe_response_text.clone(),
                     draft_response: safe_response_text.clone(),
-                    verified_claims_json: serde_json::to_string(&verified_vec).unwrap_or_else(|_| "[]".to_string()),
-                    contradicted_claims_json: serde_json::to_string(&contradicted_vec).unwrap_or_else(|_| "[]".to_string()),
-                    unverified_claims_json: serde_json::to_string(&unverified_vec).unwrap_or_else(|_| "[]".to_string()),
-                    source_evidence_json: serde_json::to_string(&sources).unwrap_or_else(|_| "[]".to_string()),
+                    verified_claims_json: crate::security::redact_secrets(
+                        &serde_json::to_string(&verified_vec).unwrap_or_else(|_| "[]".to_string()),
+                    ),
+                    contradicted_claims_json: crate::security::redact_secrets(
+                        &serde_json::to_string(&contradicted_vec).unwrap_or_else(|_| "[]".to_string()),
+                    ),
+                    unverified_claims_json: crate::security::redact_secrets(
+                        &serde_json::to_string(&unverified_vec).unwrap_or_else(|_| "[]".to_string()),
+                    ),
+                    source_evidence_json: crate::security::redact_secrets(
+                        &serde_json::to_string(&sources).unwrap_or_else(|_| "[]".to_string()),
+                    ),
                     hallucination_risk_index: ledger_risk,
                     intervention_type: intervention,
                 };
                 let _ = self.memory.record_epistemic_trajectory(&trajectory);
 
-                let evidence_summary = sources
-                    .iter()
-                    .map(|s| format!("[{}] {}: {}", s.id, s.title, s.content))
-                    .collect::<Vec<_>>()
-                    .join("\n");
+                let evidence_summary = crate::security::redact_secrets(
+                    &sources
+                        .iter()
+                        .map(|s| format!("[{}] {}: {}", s.id, s.title, s.content))
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                );
                 for vc in &report.claims {
                     let safe_stmt = crate::security::redact_secrets(&vc.claim.statement);
                     match vc.status {
@@ -1057,7 +1067,7 @@ impl McpServer {
                 let project_id = field("project_id");
                 let entity_name = field("entity_name");
                 let entity_type = field("entity_type");
-                let definition = field("definition");
+                let definition = crate::security::redact_secrets(field("definition"));
                 let version = effective_args.get("version").and_then(|v| v.as_str()).unwrap_or("1.0.0");
 
                 let entity = ProjectEntity {
@@ -1065,7 +1075,7 @@ impl McpServer {
                     project_id: project_id.to_string(),
                     entity_name: entity_name.to_string(),
                     entity_type: entity_type.to_string(),
-                    definition: definition.to_string(),
+                    definition: definition.clone(),
                     version: version.to_string(),
                     updated_at: chrono::Utc::now().to_rfc3339(),
                 };
@@ -1078,7 +1088,7 @@ impl McpServer {
                     &session_key,
                     "MEMORY_RECORD",
                     &format!("Updated entity '{}' ({})", entity_name, entity_type),
-                    Some(definition),
+                    Some(&definition),
                 );
 
                 Ok(json!({ "status": "saved", "entity_id": entity.id }))
@@ -1176,9 +1186,10 @@ impl McpServer {
                 let routing = self.tool_router.route(query, &candidate_tools, top_k, None);
                 self.cost_tracker.record_savings(routing.pruned_tools, routing.tokens_saved);
                 let cost_usd = (routing.tokens_saved as f64 * 0.000003 * 10000.0).round() / 10000.0;
+                let safe_cost_query = crate::security::redact_secrets(query);
                 let _ = self
                     .memory
-                    .record_cost_event(query, routing.pruned_tools, routing.tokens_saved, cost_usd);
+                    .record_cost_event(&safe_cost_query, routing.pruned_tools, routing.tokens_saved, cost_usd);
 
                 let cache_prefix = CostTracker::generate_cache_aligned_prefix("antigravity-ide");
                 let schemas_json = serde_json::to_string_pretty(&routing.selected_tools).unwrap_or_default();
@@ -1224,9 +1235,10 @@ impl McpServer {
                 let routing = self.tool_router.route(query, &all_candidates, top_k, None);
                 self.cost_tracker.record_savings(routing.pruned_tools, routing.tokens_saved);
                 let cost_usd = (routing.tokens_saved as f64 * 0.000003 * 10000.0).round() / 10000.0;
+                let safe_cost_query = crate::security::redact_secrets(query);
                 let _ = self
                     .memory
-                    .record_cost_event(query, routing.pruned_tools, routing.tokens_saved, cost_usd);
+                    .record_cost_event(&safe_cost_query, routing.pruned_tools, routing.tokens_saved, cost_usd);
 
                 Ok(json!({
                     "query": query,

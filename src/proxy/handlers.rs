@@ -6,7 +6,7 @@ use crate::security::{ContentSanitizer, RateLimiter};
 use crate::temporal::{HorizonCalculator, ModelRegistry, TemporalScanner};
 use axum::{
     extract::{Path, Query, State},
-    http::StatusCode,
+    http::{header, HeaderMap, StatusCode},
     response::IntoResponse,
     Json,
 };
@@ -140,12 +140,13 @@ pub async fn save_entity(
     State(state): State<Arc<AppState>>,
     Json(payload): Json<SaveEntityRequest>,
 ) -> Result<impl IntoResponse, (StatusCode, String)> {
+    let safe_definition = crate::security::redact_secrets(&payload.definition);
     let entity = ProjectEntity {
         id: format!("{}:{}", payload.project_id, payload.entity_name.to_lowercase().replace(' ', "_")),
         project_id: payload.project_id.clone(),
         entity_name: payload.entity_name.clone(),
         entity_type: payload.entity_type,
-        definition: payload.definition.clone(),
+        definition: safe_definition.clone(),
         version: payload.version.unwrap_or_else(|| "1.0.0".to_string()),
         updated_at: chrono::Utc::now().to_rfc3339(),
     };
@@ -156,7 +157,7 @@ pub async fn save_entity(
         "api-session",
         "ENTITY_UPDATE",
         &format!("Persisted invariant {}", payload.entity_name),
-        Some(&payload.definition),
+        Some(&safe_definition),
     );
 
     Ok((StatusCode::OK, Json(json!({ "status": "persisted", "entity_id": entity.id }))))
@@ -380,7 +381,8 @@ pub async fn route_tools(
     let result = state.tool_router.route(&payload.query, &tools, top_k, None);
     state.cost_tracker.record_savings(result.pruned_tools, result.tokens_saved);
     let cost_usd = (result.tokens_saved as f64 * 0.000003 * 10000.0).round() / 10000.0;
-    let _ = state.memory.record_cost_event(&payload.query, result.pruned_tools, result.tokens_saved, cost_usd);
+    let safe_query = crate::security::redact_secrets(&payload.query);
+    let _ = state.memory.record_cost_event(&safe_query, result.pruned_tools, result.tokens_saved, cost_usd);
     (StatusCode::OK, Json(result))
 }
 
@@ -423,10 +425,105 @@ pub async fn list_gateway_tools(
     }
 }
 
+fn ct_eq_bytes(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+fn verify_gateway_http_guard(
+    headers: &HeaderMap,
+    require_admin_token: bool,
+) -> Result<(), (StatusCode, String)> {
+    // 1. Block cross-site Fetch Metadata
+    if let Some(sfs) = headers.get("sec-fetch-site").and_then(|v| v.to_str().ok()) {
+        if sfs != "same-origin" && sfs != "none" {
+            return Err((
+                StatusCode::FORBIDDEN,
+                "Cross-site gateway request blocked by Sec-Fetch-Site policy".to_string(),
+            ));
+        }
+    }
+    // 2. If Origin is present, restrict strictly to ChronoFact's own UI/API origins (:5173 / :3030)
+    if let Some(origin) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) {
+        let allowed = matches!(
+            origin.trim(),
+            "http://127.0.0.1:5173"
+                | "http://localhost:5173"
+                | "http://127.0.0.1:3030"
+                | "http://localhost:3030"
+        );
+        if !allowed {
+            return Err((
+                StatusCode::FORBIDDEN,
+                "Untrusted Origin rejected by ChronoFact gateway policy".to_string(),
+            ));
+        }
+    }
+    // 3. Require explicit CHRONOFACT_ADMIN_TOKEN on privileged dynamic server registration (fail-closed)
+    let env_token = std::env::var("CHRONOFACT_ADMIN_TOKEN")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    if require_admin_token {
+        let Some(expected) = env_token else {
+            return Err((
+                StatusCode::FORBIDDEN,
+                "Dynamic HTTP gateway registration is disabled unless CHRONOFACT_ADMIN_TOKEN is configured. Configure upstream MCP servers in static servers.json instead.".to_string(),
+            ));
+        };
+        let provided = headers
+            .get("x-chronofact-token")
+            .and_then(|v| v.to_str().ok())
+            .or_else(|| {
+                headers
+                    .get(header::AUTHORIZATION)
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|s| s.strip_prefix("Bearer "))
+            })
+            .unwrap_or("");
+        if !ct_eq_bytes(provided.as_bytes(), expected.as_bytes()) {
+            return Err((
+                StatusCode::UNAUTHORIZED,
+                "Missing or invalid X-ChronoFact-Token / Bearer token".to_string(),
+            ));
+        }
+    } else if let Some(expected) = env_token {
+        let provided = headers
+            .get("x-chronofact-token")
+            .and_then(|v| v.to_str().ok())
+            .or_else(|| {
+                headers
+                    .get(header::AUTHORIZATION)
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|s| s.strip_prefix("Bearer "))
+            })
+            .unwrap_or("");
+        if !ct_eq_bytes(provided.as_bytes(), expected.as_bytes()) {
+            return Err((
+                StatusCode::UNAUTHORIZED,
+                "Missing or invalid X-ChronoFact-Token / Bearer token".to_string(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn contains_env_interpolation(s: &str) -> bool {
+    s.contains("${") || s.contains("$ENV") || (s.contains('$') && s.bytes().skip_while(|&b| b != b'$').nth(1).is_some_and(|b| b.is_ascii_uppercase() || b == b'_'))
+}
+
 pub async fn call_gateway_tool(
     State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
     Json(payload): Json<GatewayCallRequest>,
 ) -> Result<impl IntoResponse, (StatusCode, String)> {
+    verify_gateway_http_guard(&headers, false)?;
     let gw = state.gateway.as_ref().ok_or((StatusCode::SERVICE_UNAVAILABLE, "Gateway subsystem not active".to_string()))?;
 
     let args_val = payload.arguments.clone().unwrap_or(json!({}));
@@ -522,8 +619,11 @@ pub async fn call_gateway_tool(
 
 pub async fn register_gateway_server(
     State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
     Json(payload): Json<GatewayRegisterRequest>,
 ) -> Result<impl IntoResponse, (StatusCode, String)> {
+    verify_gateway_http_guard(&headers, true)?;
+
     // RCE Prevention: Disallow dynamic execution of arbitrary local OS binaries via public HTTP API
     if let Some(ref cmd) = payload.command {
         return Err((
@@ -534,8 +634,14 @@ pub async fn register_gateway_server(
 
     let gw = state.gateway.as_ref().ok_or((StatusCode::SERVICE_UNAVAILABLE, "Gateway subsystem not active".to_string()))?;
 
-    // SSRF Prevention: Enforce strict outbound URL validation
+    // Reject env-var interpolation placeholders in HTTP-supplied URLs or headers (blocks secret exfiltration!)
     if let Some(ref url) = payload.url {
+        if contains_env_interpolation(url) {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                "Environment variable interpolation syntax is forbidden in HTTP API server registrations".to_string(),
+            ));
+        }
         crate::SecurityValidator::validate_outbound_url(url).map_err(|e| {
             (
                 StatusCode::BAD_REQUEST,
@@ -547,6 +653,16 @@ pub async fn register_gateway_server(
             StatusCode::BAD_REQUEST,
             "Missing 'url' for upstream HTTP MCP server registration".to_string(),
         ));
+    }
+    if let Some(ref hdrs) = payload.headers {
+        for (k, v) in hdrs {
+            if contains_env_interpolation(k) || contains_env_interpolation(v) {
+                return Err((
+                    StatusCode::BAD_REQUEST,
+                    "Environment variable interpolation syntax is forbidden in HTTP API headers".to_string(),
+                ));
+            }
+        }
     }
 
     let config = crate::gateway::UpstreamServerConfig {
@@ -561,8 +677,15 @@ pub async fn register_gateway_server(
         request_timeout_secs: Some(30),
     };
 
-    let mut gw_guard = gw.write().await;
-    gw_guard.register_and_connect(config).await;
+    // Perform HTTP discovery WITHOUT calling expand_env() and WITHOUT holding gw.write() across network I/O
+    let (tools, resources, prompts, connected) = {
+        let gw_guard = gw.read().await;
+        gw_guard.discover_http_untrusted(&config).await
+    };
+    {
+        let mut gw_guard = gw.write().await;
+        gw_guard.commit_discovered_server(config, tools, resources, prompts, connected);
+    }
 
     Ok((StatusCode::OK, Json(json!({
         "status": "registered",
