@@ -283,8 +283,22 @@ impl GatewayMultiplexer {
         let name = config.name.clone();
 
         let (tools, resources, prompts, connected) = if let Some(ref url) = config.url {
-            if let Err(e) = crate::SecurityValidator::validate_outbound_url(url) {
-                warn!("SSRF firewall blocked static HTTP server '{}': {}", name, e);
+            let parsed = url::Url::parse(url);
+            let is_valid_static_http = match parsed {
+                Ok(ref u) => {
+                    let scheme_ok = matches!(u.scheme(), "http" | "https");
+                    let host = u.host_str().unwrap_or("").to_ascii_lowercase();
+                    let is_cloud_metadata = host == "169.254.169.254"
+                        || host == "metadata.google.internal"
+                        || host == "metadata.goog"
+                        || host == "100.100.100.200";
+                    let is_loopback = matches!(host.as_str(), "127.0.0.1" | "localhost" | "[::1]" | "::1");
+                    scheme_ok && !is_cloud_metadata && (is_loopback || crate::SecurityValidator::validate_outbound_url(url).is_ok())
+                }
+                Err(_) => false,
+            };
+            if !is_valid_static_http {
+                warn!("SSRF firewall blocked static HTTP server '{}': invalid scheme or restricted target {}", name, url);
                 (Vec::new(), Vec::new(), Vec::new(), false)
             } else {
                 self.discover_http(&config).await

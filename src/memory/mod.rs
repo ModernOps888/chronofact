@@ -8,9 +8,12 @@ pub use calibrator::{is_memory_relevant, EmbeddingProfile, EmbeddingProvider, Me
 pub use dossier::{DossierCompiler, ProjectDossier};
 pub use l1_buffer::{ChatMessage, WorkingBuffer};
 pub use l2_ledger::{
-    DriftEvent, EpisodicLedger, EpistemicTrajectory, PostTrainingPair, SessionEvent, SessionSummary,
+    DriftEvent, EpisodicLedger, EpistemicTrajectory, PostTrainingPair, RetentionReport,
+    SessionEvent, SessionSummary,
 };
 pub use l3_graph::{EntityRelation, ProjectEntity, ProjectGraphView, SemanticEntityGraph};
+
+pub const DEFAULT_MAX_TELEMETRY_ROWS: usize = 2_000;
 
 use rusqlite::Connection;
 use std::path::Path;
@@ -31,6 +34,9 @@ impl MemoryEngine {
         );
         EpisodicLedger::init_tables(&conn)?;
         SemanticEntityGraph::init_tables(&conn)?;
+        // Startup retention hygiene: cap append-only telemetry tables & truncate WAL file
+        let _ = EpisodicLedger::prune_append_only_tables(&conn, DEFAULT_MAX_TELEMETRY_ROWS);
+        let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
         })
@@ -49,6 +55,9 @@ impl MemoryEngine {
         );
         EpisodicLedger::init_tables(&conn)?;
         SemanticEntityGraph::init_tables(&conn)?;
+        // Startup retention hygiene: cap append-only telemetry tables & truncate WAL file
+        let _ = EpisodicLedger::prune_append_only_tables(&conn, DEFAULT_MAX_TELEMETRY_ROWS);
+        let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
         })
@@ -180,6 +189,78 @@ impl MemoryEngine {
             let conn = self.get_conn();
             EpisodicLedger::get_cost_totals(&conn)
         })
+    }
+
+    /// Runs bounded retention pruning on append-only telemetry tables, optional entity deletion
+    /// or stale-entity pruning, and checkpoints/truncates the SQLite WAL file.
+    pub fn prune_maintenance(
+        &self,
+        max_rows_per_table: usize,
+        project_id: Option<&str>,
+        entity_id: Option<&str>,
+        stale_entity_days: Option<i64>,
+    ) -> Result<RetentionReport, rusqlite::Error> {
+        with_busy_retry(|| {
+            let conn = self.get_conn();
+            let mut report = EpisodicLedger::prune_append_only_tables(&conn, max_rows_per_table)?;
+            if let Some(eid) = entity_id.map(str::trim).filter(|s| !s.is_empty()) {
+                report.stale_entities_deleted += SemanticEntityGraph::delete_entity(&conn, eid)?;
+            }
+            if let Some(days) = stale_entity_days {
+                report.stale_entities_deleted +=
+                    SemanticEntityGraph::prune_stale_entities(&conn, project_id, days)?;
+            }
+            report.wal_checkpointed = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);").is_ok();
+            Ok(report)
+        })
+    }
+}
+
+#[cfg(test)]
+mod retention_tests {
+    use super::*;
+
+    #[test]
+    fn bounded_retention_prunes_telemetry_and_deletes_poisoned_entities() {
+        let engine = MemoryEngine::new_in_memory().unwrap();
+        for i in 0..70 {
+            engine
+                .record_cost_event(&format!("q-{i}"), 2, 100, 0.01)
+                .unwrap();
+        }
+        let stale = ProjectEntity {
+            id: "demo:stale_fact".to_string(),
+            project_id: "demo".to_string(),
+            entity_name: "stale_fact".to_string(),
+            entity_type: "ARCHITECTURE_RULE".to_string(),
+            definition: "outdated decision".to_string(),
+            version: "1.0".to_string(),
+            updated_at: "2024-01-01T00:00:00Z".to_string(),
+        };
+        let fresh = ProjectEntity {
+            id: "demo:fresh_fact".to_string(),
+            project_id: "demo".to_string(),
+            entity_name: "fresh_fact".to_string(),
+            entity_type: "ARCHITECTURE_RULE".to_string(),
+            definition: "current verified decision".to_string(),
+            version: "2.0".to_string(),
+            updated_at: chrono::Utc::now().to_rfc3339(),
+        };
+        engine.upsert_entity(&stale).unwrap();
+        engine.upsert_entity(&fresh).unwrap();
+        engine
+            .link_entities(&stale.id, &fresh.id, "DEPENDS_ON")
+            .unwrap();
+
+        let report = engine
+            .prune_maintenance(50, Some("demo"), None, Some(180))
+            .unwrap();
+        assert_eq!(report.cost_events_deleted, 20);
+        assert_eq!(report.stale_entities_deleted, 1);
+
+        let graph = engine.get_project_graph("demo").unwrap();
+        assert_eq!(graph.entities.len(), 1);
+        assert_eq!(graph.entities[0].id, "demo:fresh_fact");
     }
 }
 

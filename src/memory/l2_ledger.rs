@@ -62,6 +62,17 @@ pub struct PostTrainingPair {
     pub reward_score: f32,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct RetentionReport {
+    pub drift_events_deleted: usize,
+    pub cost_events_deleted: usize,
+    pub trajectories_deleted: usize,
+    pub training_pairs_deleted: usize,
+    pub session_events_deleted: usize,
+    pub stale_entities_deleted: usize,
+    pub wal_checkpointed: bool,
+}
+
 pub struct EpisodicLedger;
 
 impl EpisodicLedger {
@@ -411,5 +422,44 @@ impl EpisodicLedger {
             list.push(r?);
         }
         Ok(list)
+    }
+
+    /// Prunes append-only telemetry tables to retain at most `max_rows_per_table` newest rows each,
+    /// preventing unbounded SQLite disk growth over long-running agent workloads.
+    pub fn prune_append_only_tables(
+        conn: &Connection,
+        max_rows_per_table: usize,
+    ) -> Result<RetentionReport> {
+        let cap = (max_rows_per_table.clamp(50, 50_000)) as i64;
+        let drift_events_deleted = conn.execute(
+            "DELETE FROM drift_events WHERE id NOT IN (SELECT id FROM drift_events ORDER BY id DESC LIMIT ?1);",
+            params![cap],
+        )?;
+        let cost_events_deleted = conn.execute(
+            "DELETE FROM cost_events WHERE id NOT IN (SELECT id FROM cost_events ORDER BY id DESC LIMIT ?1);",
+            params![cap],
+        )?;
+        let trajectories_deleted = conn.execute(
+            "DELETE FROM epistemic_trajectories WHERE id NOT IN (SELECT id FROM epistemic_trajectories ORDER BY id DESC LIMIT ?1);",
+            params![cap],
+        )?;
+        let training_pairs_deleted = conn.execute(
+            "DELETE FROM post_training_pairs WHERE id NOT IN (SELECT id FROM post_training_pairs ORDER BY id DESC LIMIT ?1);",
+            params![cap],
+        )?;
+        let session_events_deleted = conn.execute(
+            "DELETE FROM session_events WHERE id NOT IN (SELECT id FROM session_events ORDER BY id DESC LIMIT ?1);",
+            params![cap],
+        )?;
+
+        Ok(RetentionReport {
+            drift_events_deleted,
+            cost_events_deleted,
+            trajectories_deleted,
+            training_pairs_deleted,
+            session_events_deleted,
+            stale_entities_deleted: 0,
+            wal_checkpointed: false,
+        })
     }
 }

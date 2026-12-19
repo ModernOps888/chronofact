@@ -1093,6 +1093,22 @@ impl McpServer {
 
                 Ok(json!({ "status": "saved", "entity_id": entity.id }))
             }
+            "chronofact_memory_prune" => {
+                let max_rows = args
+                    .get("max_rows_per_table")
+                    .and_then(|v| v.as_u64())
+                    .map(|n| n as usize)
+                    .unwrap_or(crate::memory::DEFAULT_MAX_TELEMETRY_ROWS);
+                let project_id = args.get("project_id").and_then(|v| v.as_str());
+                let entity_id = args.get("entity_id").and_then(|v| v.as_str());
+                let stale_days = args.get("stale_entity_days").and_then(|v| v.as_i64());
+
+                let report = self
+                    .memory
+                    .prune_maintenance(max_rows, project_id, entity_id, stale_days)
+                    .map_err(|e| format!("Memory retention prune error: {e}"))?;
+                Ok(json!({ "status": "pruned", "report": report }))
+            }
             "chronofact_memory_dossier" => {
                 let project_id = args.get("project_id").and_then(|v| v.as_str()).ok_or("Missing project_id")?;
                 let query = args.get("query").and_then(|v| v.as_str());

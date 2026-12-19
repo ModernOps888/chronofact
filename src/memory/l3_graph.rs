@@ -184,4 +184,58 @@ impl SemanticEntityGraph {
 
         Ok(ProjectGraphView { entities, relations })
     }
+
+    /// Removes a specific entity by ID (and any incident graph edges) to clear wrong or superseded facts.
+    pub fn delete_entity(conn: &Connection, entity_id: &str) -> Result<usize> {
+        conn.execute(
+            "DELETE FROM entity_relations WHERE source_id = ?1 OR target_id = ?1;",
+            params![entity_id],
+        )?;
+        conn.execute(
+            "DELETE FROM project_entities WHERE id = ?1;",
+            params![entity_id],
+        )
+    }
+
+    /// Prunes stale `project_entities` whose `updated_at` timestamp is older than `max_age_days`.
+    /// Also removes dangling graph edges so foreign-key invariants stay intact.
+    pub fn prune_stale_entities(
+        conn: &Connection,
+        project_id: Option<&str>,
+        max_age_days: i64,
+    ) -> Result<usize> {
+        let cutoff = (chrono::Utc::now() - chrono::Duration::days(max_age_days.max(1))).to_rfc3339();
+        let mut stale_ids: Vec<String> = Vec::new();
+        if let Some(pid) = project_id {
+            let mut stmt = conn.prepare(
+                "SELECT id, updated_at FROM project_entities WHERE project_id = ?1;",
+            )?;
+            let rows = stmt.query_map(params![pid], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?;
+            for r in rows {
+                let (id, ts) = r?;
+                if ts < cutoff {
+                    stale_ids.push(id);
+                }
+            }
+        } else {
+            let mut stmt = conn.prepare("SELECT id, updated_at FROM project_entities;")?;
+            let rows = stmt.query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?;
+            for r in rows {
+                let (id, ts) = r?;
+                if ts < cutoff {
+                    stale_ids.push(id);
+                }
+            }
+        }
+
+        let mut deleted = 0usize;
+        for id in stale_ids {
+            deleted += Self::delete_entity(conn, &id)?;
+        }
+        Ok(deleted)
+    }
 }

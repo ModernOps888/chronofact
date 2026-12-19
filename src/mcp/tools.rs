@@ -90,6 +90,20 @@ pub fn list_tools() -> Value {
                 }
             },
             {
+                "name": "chronofact_memory_prune",
+                "description": "Runs bounded SQLite retention pruning (caps append-only telemetry tables, checkpoints/truncates WAL, and optionally deletes a specific or stale L3 entity to prevent memory bloat or poisoning).",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "max_rows_per_table": { "type": "integer", "description": "Max newest rows to retain per telemetry table (default: 2000, range 50..50000)" },
+                        "project_id": { "type": "string", "description": "Optional project_id scope when pruning stale entities" },
+                        "entity_id": { "type": "string", "description": "Optional exact L3 entity_id to delete (removes wrong or superseded architectural memory)" },
+                        "stale_entity_days": { "type": "integer", "description": "Optional age threshold in days to prune stale L3 entities (e.g. 180)" }
+                    },
+                    "required": []
+                }
+            },
+            {
                 "name": "chronofact_query",
                 "description": "Full-cycle epistemic pipeline: temporal horizon + search grounding + L3 memory dossier + KV cache isolation.",
                 "inputSchema": {
