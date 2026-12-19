@@ -1408,6 +1408,26 @@ impl McpServer {
                     "instruction": "These tool schemas are now recovered and available for your current execution turn."
                 }))
             }
+            "chronofact_horizon_sync" => {
+                let url = args
+                    .get("url")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .or_else(|| {
+                        std::env::var(crate::temporal::registry::HORIZON_URL_ENV_VAR)
+                            .ok()
+                            .filter(|s| !s.trim().is_empty())
+                    })
+                    .unwrap_or_else(|| crate::temporal::DEFAULT_HORIZON_SYNC_URL.to_string());
+                let cache_path = crate::temporal::default_horizon_cache_path();
+                let res = self
+                    .model_registry
+                    .sync_from_url(&url, Some(&cache_path))
+                    .await?;
+                Ok(json!(res))
+            }
             other => {
                 if let Some(ref gw) = self.gateway {
                     let gw_guard = gw.read().await;

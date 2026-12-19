@@ -208,6 +208,16 @@ pub fn list_tools() -> Value {
                     },
                     "required": ["query_or_category"]
                 }
+            },
+            {
+                "name": "chronofact_horizon_sync",
+                "description": "Refreshes the live model horizon registry from an SSRF-validated native model_horizon.json feed or public OpenRouter /api/v1/models catalog, preserving curated EOL policies and persisting atomically to ~/.chronofact/model_horizon_cache.json.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "url": { "type": "string", "description": "Optional HTTPS feed URL (defaults to CHRONOFACT_HORIZON_URL or https://openrouter.ai/api/v1/models)" }
+                    }
+                }
             }
         ]
     })

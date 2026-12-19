@@ -42,6 +42,11 @@ enum Commands {
         #[arg(long)]
         attest: bool,
     },
+    /// Refresh the live model horizon cache from an SSRF-validated HTTPS feed or OpenRouter /api/v1/models
+    HorizonSync {
+        #[arg(long)]
+        url: Option<String>,
+    },
 }
 
 #[tokio::main]
@@ -73,8 +78,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                     gw_guard.mark_server_disconnected(&dead_server);
                 }
             });
+            let model_registry = Arc::new(ModelRegistry::new());
+            ModelRegistry::maybe_spawn_auto_refresh(model_registry.clone());
             let state = Arc::new(AppState {
-                model_registry: Arc::new(ModelRegistry::new()),
+                model_registry,
                 temporal_scanner: Arc::new(TemporalScanner::new()),
                 search_engine: Arc::new(SearchEngine::new()),
                 claim_extractor: Arc::new(ClaimExtractor::new()),
@@ -148,8 +155,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             }
             // Co-host the HTTP/SSE Epistemic Proxy & Cockpit API Server on 127.0.0.1:3030
             // whenever Antigravity launches `chronofact.exe mcp` so both SPINE and Cockpit UI always have live access.
+            let model_registry = Arc::new(ModelRegistry::new());
+            ModelRegistry::maybe_spawn_auto_refresh(model_registry.clone());
             let state = Arc::new(AppState {
-                model_registry: Arc::new(ModelRegistry::new()),
+                model_registry,
                 temporal_scanner: Arc::new(TemporalScanner::new()),
                 search_engine: Arc::new(SearchEngine::new()),
                 claim_extractor: Arc::new(ClaimExtractor::new()),
@@ -322,6 +331,27 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                 std::process::exit(1);
             } else {
                 println!("\n✅ CI/CD GATE PASSED: All critical & high enterprise invariants satisfied.");
+            }
+        }
+        Commands::HorizonSync { url } => {
+            let registry = ModelRegistry::new();
+            let target_url = url
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| {
+                    std::env::var(chronofact::temporal::registry::HORIZON_URL_ENV_VAR)
+                        .ok()
+                        .filter(|s| !s.trim().is_empty())
+                })
+                .unwrap_or_else(|| chronofact::temporal::DEFAULT_HORIZON_SYNC_URL.to_string());
+            let cache_path = chronofact::temporal::default_horizon_cache_path();
+            match registry.sync_from_url(&target_url, Some(&cache_path)).await {
+                Ok(res) => {
+                    println!("{}", serde_json::to_string_pretty(&res)?);
+                }
+                Err(e) => {
+                    eprintln!("Horizon sync failed: {}", e);
+                    std::process::exit(1);
+                }
             }
         }
     }
