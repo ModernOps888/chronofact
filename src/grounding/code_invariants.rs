@@ -159,7 +159,7 @@ impl CodeInvariantChecker {
                 category: "TemporalDeprecation".to_string(),
                 severity: InvariantSeverity::High,
                 description: "Detects sunsetted libraries (moment, request, distutils, new Buffer, ioutil.ReadAll), retired EOL AI model IDs, or vendor misattributions.".to_string(),
-                pattern: r#"(?:from\s*["'](?:moment|request)["']|require\(["'](?:moment|request)["']\)|\bfrom\s+distutils\b|\bimport\s+distutils\b|\bnew\s+Buffer\s*\(|\bioutil\.(?:ReadAll|ReadFile|WriteFile|TempDir|TempFile)\b|(?i)["'](?:claude-3-5-(?:sonnet|haiku)(?:-\d{8}|-latest)?|claude-3-(?:opus|sonnet|haiku)(?:-\d{8}|-latest)?|claude-3-7-sonnet(?:-\d{8}|-latest)?|claude-opus-4-1(?:-\d{8}|-latest)?|gpt-4(?:o(?:-\d{4}-\d{2}-\d{2}|-mini)?|-(?:0613|0314|turbo-preview|1106-preview))|gpt-5(?:-(?:mini|nano))?|o3(?:-(?:pro|mini))?|o4-mini|o1|text-davinci-00[23]|grok-[23](?:-mini|-latest)?|gemini-2\.[05]-(?:pro|flash)(?:-[a-z0-9-]+)?|gemini-live-2\.5-flash-native-audio|(?:google|anthropic)/(?:astra-6|sol-6\.1|gpt-6\.[0-9]+-(?:astra|sol)))["'])"#.to_string(),
+                pattern: r#"(?:from\s*["'](?:moment|request)["']|require\(["'](?:moment|request)["']\)|\bfrom\s+distutils\b|\bimport\s+distutils\b|\bnew\s+Buffer\s*\(|\bioutil\.(?:ReadAll|ReadFile|WriteFile|TempDir|TempFile)\b|(?i)(?:(?:model|engine|llm|deployment|default_model|model_id|model_name)\s*[:=]\s*["']o[13]["']|["'](?:claude-3-5-(?:sonnet|haiku)(?:-\d{8}|-latest)?|claude-3-(?:opus|sonnet|haiku)(?:-\d{8}|-latest)?|claude-3-7-sonnet(?:-\d{8}|-latest)?|claude-sonnet-4-5(?:-\d{8}|-latest)?|claude-opus-4-1(?:-\d{8}|-latest)?|gpt-4(?:o(?:-\d{4}-\d{2}-\d{2}|-mini)?|-(?:0613|0314|turbo-preview|1106-preview))|gpt-5(?:-(?:mini|nano))?|o3-(?:pro|mini)|o4-mini|openai/o[13]|text-davinci-00[23]|grok-[23](?:-mini|-latest)?|gemini-2\.[05]-(?:pro|flash)(?:-[a-z0-9-]+)?|gemini-3\.6-flash|gemini-live-2\.5-flash-native-audio|(?:google|anthropic)/(?:astra-6|sol-6\.1|gpt-6\.[0-9]+-(?:astra|sol)))["']))"#.to_string(),
                 remediation: "Replace with active Dec 2026 standards: moment -> date-fns/Luxon; request -> fetch/reqwest; distutils -> setuptools; new Buffer -> Buffer.from; ioutil -> io/os; retired models -> claude-mythos-5-2 / claude-opus-5-5 / claude-sonnet-5-5 / openai/gpt-6.3-astra / google/gemini-4-carbon / x-ai/grok-4.7.".to_string(),
             },
             InvariantRule {
@@ -258,24 +258,48 @@ impl CodeInvariantChecker {
         let is_explicit_dal_header = header_lower.contains("src/db/")
             || header_lower.contains("data-access layer")
             || header_lower.contains("repository layer");
+        let path_lower = file_path.to_lowercase();
+        let path_segments: Vec<&str> = path_lower.split(['/', '\\']).collect();
+        let has_backend_subpath = path_segments.iter().any(|seg| {
+            matches!(
+                *seg,
+                "db" | "database"
+                    | "dal"
+                    | "models"
+                    | "model"
+                    | "repositories"
+                    | "repository"
+                    | "repo"
+                    | "services"
+                    | "service"
+                    | "api"
+                    | "backend"
+                    | "server"
+                    | "migrations"
+                    | "storage"
+                    | "store"
+            )
+        });
+        let has_frontend_segment = path_segments.iter().any(|seg| {
+            matches!(
+                *seg,
+                "frontend"
+                    | "client"
+                    | "ui"
+                    | "components"
+                    | "pages"
+                    | "views"
+                    | "controllers"
+                    | "src-ui"
+            )
+        }) || (path_segments.contains(&"app")
+            && !has_backend_subpath
+            && (path_lower.ends_with(".tsx")
+                || path_lower.ends_with(".jsx")
+                || path_lower.ends_with(".vue")
+                || path_lower.ends_with(".svelte")));
         let is_frontend_path = !is_explicit_dal_header
-            && (file_path
-                .to_lowercase()
-                .split(['/', '\\'])
-                .any(|seg| {
-                    matches!(
-                        seg,
-                        "frontend"
-                            | "client"
-                            | "ui"
-                            | "components"
-                            | "pages"
-                            | "app"
-                            | "views"
-                            | "controllers"
-                            | "src-ui"
-                    )
-                })
+            && (has_frontend_segment
                 || header_lower.contains("views/")
                 || header_lower.contains("controllers/")
                 || header_lower.contains("presentation layer"));
@@ -605,7 +629,8 @@ impl CodeInvariantChecker {
                 if rule.id == "INV-TEMP-DEPRECATED-LIB"
                     && (trimmed.contains(".contains(")
                         || trimmed.contains(".starts_with(")
-                        || trimmed.contains(".ends_with("))
+                        || trimmed.contains(".ends_with(")
+                        || trimmed.contains("has_word_phrase("))
                 {
                     continue; // Validation predicate inspecting input for retired model IDs
                 }

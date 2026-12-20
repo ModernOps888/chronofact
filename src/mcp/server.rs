@@ -84,7 +84,7 @@ impl McpServer {
             extractor: Arc::new(ClaimExtractor::new()),
             verifier: Arc::new(FactVerifier::new()),
             memory,
-            tool_router: Arc::new(TfidfToolRouter::default()),
+            tool_router: Arc::new(TfidfToolRouter::default().with_foundational_pins()),
             tool_cache: Arc::new(ToolResponseCache::default()),
             cost_tracker: Arc::new(CostTracker::default()),
             sanitizer: Arc::new(ContentSanitizer::new()),
@@ -657,9 +657,19 @@ impl McpServer {
                     if f_lower.contains("3.5") || f_lower.contains("3-5") {
                         "claude-3-5-sonnet"
                     } else if f_lower.contains("3.7") || f_lower.contains("3-7") {
-                        "claude-3-7-sonnet"
+                        if f_lower.contains("gemini") {
+                            "gemini-3.7-flash"
+                        } else {
+                            "claude-3-7-sonnet"
+                        }
+                    } else if f_lower.contains("3.6") || f_lower.contains("3-6") {
+                        "gemini-3.6-flash"
+                    } else if f_lower.contains("4.5") || f_lower.contains("4-5") {
+                        "claude-sonnet-4-5"
                     } else if f_lower.contains("4.1") || f_lower.contains("4-1") {
                         "claude-opus-4-1"
+                    } else if f_lower.contains("llama") {
+                        "llama-3-3-70b"
                     } else if f_lower.contains("grok") {
                         "grok-3"
                     } else if f_lower.contains("gpt-5") || f_lower.contains("gpt 5") {
@@ -693,6 +703,28 @@ impl McpServer {
                     || q_lower.contains("sonnet-3-7")
                 {
                     "claude-3-7-sonnet"
+                } else if q_lower.contains("claude-sonnet-4-5")
+                    || q_lower.contains("claude-sonnet-4.5")
+                    || q_lower.contains("claude sonnet 4.5")
+                    || q_lower.contains("sonnet-4-5")
+                    || q_lower.contains("sonnet 4.5")
+                {
+                    "claude-sonnet-4-5"
+                } else if q_lower.contains("gemini-3.6-flash")
+                    || q_lower.contains("gemini-3-6-flash")
+                    || q_lower.contains("gemini 3.6")
+                {
+                    "gemini-3.6-flash"
+                } else if q_lower.contains("gemini-3.7-flash")
+                    || q_lower.contains("gemini-3-7-flash")
+                    || q_lower.contains("gemini 3.7")
+                {
+                    "gemini-3.7-flash"
+                } else if q_lower.contains("llama-3.3")
+                    || q_lower.contains("llama-3-3")
+                    || q_lower.contains("llama 3.3")
+                {
+                    "llama-3-3-70b"
                 } else if q_lower.contains("grok-3") || q_lower.contains("grok 3") {
                     "grok-3"
                 } else if q_lower.contains("gpt-4") || q_lower.contains("gpt 4") {

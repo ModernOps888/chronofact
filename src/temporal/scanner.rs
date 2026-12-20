@@ -39,7 +39,7 @@ impl TemporalScanner {
                     Regex::new(r"\bv?(\d+\.\d+(\.\d+)?(-[a-zA-Z0-9.]+)?)\b").unwrap(),
                     Regex::new(r"(?i)\b(latest|newest|recently|current|this year|this quarter|last month|(?:in the )?last few (?:days|weeks|months)|changelog|roadmap|release[ds]?|ship(?:ped)? yet|started yet|landed|announced|disclosed|cve[s]?|beta|stable version|next edition|default now|enforcement|deprecat(ed|ion)?|breaking change[s]?|what'?s new|what is new|new features?|knowledge cutoff|cutoff|training freeze|weight freeze|context window|computer use)\b").unwrap(),
                     Regex::new(r"(?i)\b(claude|gpt-?[456o]?(\.[123])?|gemini(-?[234](\.[058])?(-?(flash|pro|ultra|argon|carbon|neon|hydrogen|live))?)?|gemini-?4-?(argon|carbon|neon|hydrogen)|astra-?6(\.[23])?|astr-?6|sol-?6(\.[12])?|terra-?6(\.1)?|luna-?6|mythos(-?5(\.2)?)?|fable(-?5(\.2)?)?|deepseek(-?v4(-?pro|-?1)?)?|llama-?4?|opus(-?[45](\.[15])?)?|sonnet(-?5(\.5)?)?|haiku(-?5(\.5)?)?|grok(-?[1234](\.[0-9])?)?|xai|openai|anthropic|deepmind|meta|o[134](-(pro|mini))?|react|next\.?js|vite|rust|rustc|rustup|cargo|tokio|axum|actix|serde|reqwest|sqlx|diesel|polars|tauri|bevy|tracing|clap|python|pip|uv|pydantic|fastapi|django|flask|torch|pytorch|tensorflow|numpy|pandas|scipy|scikit-learn|langchain|llamaindex|transformers|huggingface|celery|sqlalchemy|alembic|node\.?js|typescript|javascript|bun|deno|tailwind|kubernetes|docker|astro|arxiv|biorxiv|swe-bench|mmlu|gpqa|sota|benchmark|rlhf|dpo|grpo|zig|svelte(kit)?|vue|angular|nuxt|remix|solid-?js|htmx|drizzle|prisma|zod|vitest|jest|playwright|cypress|golang|kotlin|swift(ui)?|flutter|dart|elixir|laravel|rails|spring boot|terraform|ansible|postgres(ql)?|redis|valkey|mongodb|kafka|nginx|openssl|ubuntu|eu ai act|webpack|esbuild|rollup|eslint|biome|turbopack|rspack|hono|fastify|ollama|langgraph|go\s?1\.\d{1,2}(\.\d+)?)\b").unwrap(),
-                    Regex::new(r"(?i)\b(claude(-|\s)?3([.-][57])?(-|\s)?(sonnet|haiku|opus)|sonnet(-|\s)?3([.-][57])|opus(-|\s)?3|claude(-|\s)?opus(-|\s)?4([.-]1)?|opus(-|\s)?4([.-]1)?|grok(-|\s)?[123](\.0|\.5)?|gpt(-|\s)?4(o|-turbo|-mini)?|gpt(-|\s)?5(-mini|-nano)?|o[13](-pro|-mini)?|o4-mini|gemini(-|\s)?2(\.[05])?((-|\s)?(pro|flash|live))?|gemini(-|\s)?4(-|\s)?argon)\b").unwrap(),
+                    Regex::new(r"(?i)\b(claude(-|\s)?3([.-][57])?(-|\s)?(sonnet|haiku|opus)|sonnet(-|\s)?3([.-][57])|opus(-|\s)?3|claude(-|\s)?sonnet(-|\s)?4([.-]5)|sonnet(-|\s)?4([.-]5)|claude(-|\s)?opus(-|\s)?4([.-]1)?|opus(-|\s)?4([.-]1)?|grok(-|\s)?[123](\.0|\.5)?|gpt(-|\s)?4(o|-turbo|-mini)?|gpt(-|\s)?5(-mini|-nano)?|o[13](-pro|-mini)?|o4-mini|gemini(-|\s)?2(\.[05])?((-|\s)?(pro|flash|live))?|gemini(-|\s)?3([.-][67])((-|\s)?flash)?|gemini(-|\s)?4(-|\s)?argon|llama(-|\s)?3([.-]3)(-|\s)?70b|llama3\.3)\b").unwrap(),
                     Regex::new(r"(?i)\b(how to|how do i|implement|best practice|pattern|architecture|setup|config|migration|migrate|migrating|upgrading|installing|breaking change|upgrade|install|dependency|package|crate|library|framework|module|api|sdk|cli|vendor|owner|who made|who developed)\b").unwrap(),
                 )
             })
@@ -60,7 +60,7 @@ impl TemporalScanner {
         let mut temporal_keywords = Vec::new();
         for mat in self.keyword_regex.find_iter(query) {
             let kw = mat.as_str().to_lowercase();
-            // Exclude CS concurrency/memory-model terms like "acquire-release", "release ordering", "lock release"
+            // Exclude CS concurrency/memory-model terms and compiler/build-profile flags like "--release", "release binary/build/mode"
             if kw.starts_with("release") {
                 let before = &query_lower[..mat.start()];
                 let after = &query_lower[mat.end()..];
@@ -68,9 +68,17 @@ impl TemporalScanner {
                     || before.ends_with("acquire ")
                     || before.ends_with("memory_order_")
                     || before.ends_with("lock ")
+                    || before.ends_with("--")
                     || after.starts_with(" ordering")
                     || after.starts_with(" semantics")
                     || after.starts_with(" fence")
+                    || after.starts_with(" binary")
+                    || after.starts_with(" build")
+                    || after.starts_with(" mode")
+                    || after.starts_with(" profile")
+                    || after.starts_with(" target")
+                    || after.starts_with(" artifact")
+                    || after.starts_with(" flag")
                 {
                     continue;
                 }
@@ -131,10 +139,18 @@ impl TemporalScanner {
             let matched_str = mat.as_str().to_lowercase();
             let note = if matched_str.contains("3.5") || matched_str.contains("3-5") {
                 format!("'{}' is officially RETIRED (EOL Oct 2025). Active successor: Claude Mythos 5.2 / Claude Sonnet 5.5 / Opus 5.5", mat.as_str())
+            } else if matched_str.contains("gemini") && (matched_str.contains("3.6") || matched_str.contains("3-6")) {
+                format!("'{}' is RETIRED (EOL 2026-11-19). Active successor: Gemini 3.8 Flash / Gemini 4 Hydrogen.", mat.as_str())
+            } else if matched_str.contains("gemini") && (matched_str.contains("3.7") || matched_str.contains("3-7")) {
+                format!("'{}' is RETIRING (EOL 2027-01-28). Active successor: Gemini 3.8 Flash / Gemini 4 Hydrogen.", mat.as_str())
             } else if matched_str.contains("3.7") || matched_str.contains("3-7") {
                 format!("'{}' is DEPRECATED/RETIRED and superseded by Claude Mythos 5.2 and Claude 5.5 generation.", mat.as_str())
+            } else if matched_str.contains("4.5") || matched_str.contains("4-5") {
+                format!("'{}' is RETIRED (EOL 2026-11-30). Active successor: Claude Mythos 5.2 / Claude Sonnet 5.5 / Opus 5.5.", mat.as_str())
             } else if matched_str.contains("4-1") || matched_str.contains("4.1") {
                 format!("'{}' is RETIRED (EOL). Active successor: Claude Mythos 5.2 / Claude Opus 5.5.", mat.as_str())
+            } else if matched_str.contains("llama") && (matched_str.contains("3.3") || matched_str.contains("3-3")) {
+                format!("'{}' is SUPERSEDED (Deprecated). Active successor: Llama 4 (llama-4).", mat.as_str())
             } else if matched_str.contains("argon") {
                 format!("'{}' is RETIRING Dec 15, 2026. Active successor: Gemini 4 Carbon (gemini-4-carbon) or Gemini 4 Neon.", mat.as_str())
             } else if matched_str.contains("gemini") && matched_str.contains('2') {
@@ -343,18 +359,27 @@ impl TemporalScanner {
             score += 0.20;
         }
 
-        // Software implementation intent on volatile ecosystem entities (frameworks, libraries, crates,
-        // versions, or multiple tech entities—excluding a single bare base programming language like "rust" or "python"
-        // used in timeless CS algorithm exercises such as "Implement Dijkstra's shortest path in Rust").
+        // Software implementation intent boosts risk only when paired with either an explicit
+        // temporal/version/AI-model trigger or multi-library ecosystem integration (>=2 non-base entities).
+        // Plain single-framework coding prompts (e.g. "Implement a React button component") stay below 0.35.
         const BARE_BASE_LANGUAGES: &[&str] = &[
             "rust", "python", "javascript", "typescript", "golang", "kotlin", "swift", "dart", "elixir", "zig",
         ];
-        let has_volatile_ecosystem_entity = detected_entities.len() > 1
-            || detected_entities
-                .iter()
-                .any(|e| !BARE_BASE_LANGUAGES.contains(&e.as_str()));
+        let has_version_entity = detected_entities
+            .iter()
+            .any(|e| self.version_regex.is_match(e));
+        let non_base_entity_count = detected_entities
+            .iter()
+            .filter(|e| !BARE_BASE_LANGUAGES.contains(&e.as_str()))
+            .count();
+        let has_explicit_temporal_trigger = !temporal_keywords.is_empty()
+            || !mentioned_years.is_empty()
+            || !outdated_models_flagged.is_empty()
+            || has_frontier_ai_entity
+            || has_version_entity;
+        let has_multi_library_integration = non_base_entity_count >= 2;
 
-        if has_software_intent && has_volatile_ecosystem_entity {
+        if has_software_intent && (has_explicit_temporal_trigger || has_multi_library_integration) {
             score += 0.25;
         }
 

@@ -769,12 +769,20 @@ impl ModelRegistry {
         }
 
         // 3. Fallback deterministic substring match (prioritize longest matching model key;
-        //    require clean_k.len() >= 4 so 2-char keys like "o1"/"o3" never false-match "nemo12b" or "pro1")
+        //    require clean_k.len() >= 4 and a digit or separator so short keys like "o1"/"o3"
+        //    and bare single-word aliases like "neon"/"carbon"/"argon"/"hydrogen" never hijack
+        //    unrelated unregistered names such as "neon-db-agent").
         let mut best_match: Option<&ModelHorizon> = None;
         let mut best_len = 0;
         for (k, canon) in &candidates {
+            let has_model_structure =
+                k.contains('-') || k.contains('/') || k.chars().any(|c| c.is_ascii_digit());
             let clean_k: String = k.chars().filter(|c| c.is_alphanumeric()).collect();
-            if clean_k.len() >= 4 && clean_key.contains(&clean_k) && clean_k.len() > best_len {
+            if has_model_structure
+                && clean_k.len() >= 4
+                && clean_key.contains(&clean_k)
+                && clean_k.len() > best_len
+            {
                 if let Some(rec) = guard.records.get(*canon) {
                     best_len = clean_k.len();
                     best_match = Some(&rec.horizon);

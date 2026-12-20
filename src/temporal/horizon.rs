@@ -55,11 +55,16 @@ impl HorizonCalculator {
         let recommended_replacement = if safe_model_id.contains("3-5")
             || safe_model_id.contains("3-7")
             || safe_model_id.contains("claude-3")
+            || safe_model_id.contains("sonnet-4-5")
             || safe_model_id.contains("opus-4-1")
         {
             Some("Claude Mythos 5.2 / Claude Opus 5.5 / Claude Sonnet 5.5".to_string())
+        } else if safe_model_id.contains("gemini-3.6") || safe_model_id.contains("gemini-3.7") {
+            Some("Gemini 3.8 Flash / Gemini 4 Hydrogen".to_string())
         } else if safe_model_id.contains("gemini-4-argon") || safe_model_id.contains("gemini-2") {
             Some("Gemini 4 Carbon (gemini-4-carbon) / Gemini 4 Neon".to_string())
+        } else if safe_model_id.contains("llama-3-3") || safe_model_id.contains("llama-3.3") {
+            Some("Llama 4 (llama-4)".to_string())
         } else if safe_model_id.contains("grok-3") || safe_model_id.contains("grok-2") {
             Some("Grok 4.7 (xAI)".to_string())
         } else if safe_model_id.contains("gpt-4")
@@ -111,14 +116,37 @@ impl HorizonCalculator {
         let model_freeze_year = model.estimated_training_freeze.year();
         let is_post_freeze_query = scan.mentioned_years.iter().any(|&yr| yr >= model_freeze_year);
 
-        // Calibrated Weibull epistemic hazard boost: models further past their training freeze
-        // accumulate higher temporal drift risk when evaluating technical/temporal queries.
-        let has_temporal_or_tech_signal = !scan.detected_entities.is_empty()
+        // Calibrated Weibull epistemic hazard boost: apply only when the query carries an explicit
+        // temporal, version, post-freeze, outdated-model, or frontier-AI signal so plain local coding
+        // prompts do not cross the 0.35 mandatory-grounding threshold from passive freeze age alone.
+        let has_version_or_ai_entity = scan.detected_entities.iter().any(|e| {
+            e.chars().any(|c| c.is_ascii_digit())
+                || e.contains("claude")
+                || e.contains("gpt")
+                || e.contains("gemini")
+                || e.contains("grok")
+                || e.contains("openai")
+                || e.contains("anthropic")
+                || e.contains("deepmind")
+                || e.contains("astra")
+                || e.contains("sol")
+                || e.contains("mythos")
+                || e.contains("fable")
+                || e.contains("opus")
+                || e.contains("sonnet")
+                || e.contains("haiku")
+                || e.contains("deepseek")
+                || e.contains("llama")
+                || e.contains("sota")
+                || e.contains("swe-bench")
+        });
+        let has_explicit_temporal_signal = scan.is_temporally_sensitive
             || !scan.temporal_keywords.is_empty()
             || is_post_freeze_query
-            || !scan.outdated_models_flagged.is_empty();
+            || !scan.outdated_models_flagged.is_empty()
+            || has_version_or_ai_entity;
 
-        let effective_temporal_risk = if has_temporal_or_tech_signal && days_post_freeze > 60 {
+        let effective_temporal_risk = if has_explicit_temporal_signal && days_post_freeze > 60 {
             let delta_days = (days_post_freeze - 60) as f32;
             let weibull_hazard = 1.0 - (-(delta_days / 365.0).powf(1.35)).exp();
             let boosted = (scan.temporal_risk_score + 0.25 * weibull_hazard).min(1.0);

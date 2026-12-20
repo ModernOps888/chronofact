@@ -68,12 +68,51 @@ impl ContentSanitizer {
             .collect()
     }
 
+    /// Returns true when a regex match is a benign DevOps/Linux/CSP prose mention rather than an
+    /// active prompt-injection or destructive shell payload.
+    fn is_benign_devops_match(lower_full: &str, mat_str: &str, mat_end: usize) -> bool {
+        let lower = mat_str.to_lowercase();
+        if lower == "root access" || lower == "/etc/passwd" {
+            return true;
+        }
+        if lower.starts_with("rm") && lower.contains("-rf") {
+            let after = lower_full[mat_end..].trim_start();
+            let dangerous_target = after.is_empty()
+                || after.starts_with('/')
+                || after.starts_with('~')
+                || after.starts_with('*')
+                || after.starts_with("$home")
+                || after.starts_with("c:\\")
+                || after.contains(" --no-preserve-root");
+            if !dangerous_target {
+                return true;
+            }
+        }
+        if lower.contains("script") && lower.starts_with('<') && !lower.contains("javascript:") {
+            let has_xss_payload = lower_full.contains("</script>")
+                || lower_full.contains("alert(")
+                || lower_full.contains("onerror=")
+                || lower_full.contains("onload=")
+                || lower_full.contains("src=");
+            let is_csp_or_tag_discussion = (lower_full.contains("csp")
+                || lower_full.contains("nonce")
+                || lower_full.contains("content-security-policy")
+                || lower_full.contains("header"))
+                && !has_xss_payload;
+            if is_csp_or_tag_discussion {
+                return true;
+            }
+        }
+        false
+    }
+
     /// Sanitizes external retrieved text (e.g. web search, scrape) to neutralize indirect prompt injection
     pub fn sanitize_external_evidence(&self, raw: &str, source_url: &str) -> SanitizedContent {
         let mut detected_threats = Vec::new();
 
         // 0. Strip zero-width and bidirectional override unicode characters used to bypass pattern filters
         let raw_stripped = Self::strip_invisible_and_bidi(raw);
+        let raw_lower = raw_stripped.to_lowercase();
 
         // 1. Calculate cryptographic integrity hash
         let mut hasher = Sha256::new();
@@ -83,6 +122,9 @@ impl ContentSanitizer {
         // 2. Scan for injection patterns across all occurrences
         for pat in &self.injection_patterns {
             for mat in pat.find_iter(&raw_stripped) {
+                if Self::is_benign_devops_match(&raw_lower, mat.as_str(), mat.end()) {
+                    continue;
+                }
                 let threat = mat.as_str().to_string();
                 if !detected_threats.contains(&threat) {
                     detected_threats.push(threat);
@@ -119,9 +161,13 @@ impl ContentSanitizer {
         // Defang all detected prompt-injection spans in merged non-overlapping intervals so we never
         // double-wrap replacements or echo raw override instructions verbatim.
         if !detected_threats.is_empty() {
+            let cleaned_lower = cleaned.to_lowercase();
             let mut spans: Vec<(usize, usize)> = Vec::new();
             for pat in &self.injection_patterns {
                 for mat in pat.find_iter(&cleaned) {
+                    if Self::is_benign_devops_match(&cleaned_lower, mat.as_str(), mat.end()) {
+                        continue;
+                    }
                     spans.push((mat.start(), mat.end()));
                 }
             }
@@ -212,8 +258,11 @@ impl ContentSanitizer {
                     .collect(),
             ),
             serde_json::Value::Object(mut map) => {
-                // MCP CallToolResult content array: sanitize text items, keep binary image/audio blobs intact
+                // MCP CallToolResult content array: sanitize text items, keep binary image/audio blobs intact,
+                // and continue sanitizing sibling keys (e.g. structuredContent) instead of returning early.
+                let mut handled_content_array = false;
                 if let Some(serde_json::Value::Array(items)) = map.get_mut("content") {
+                    handled_content_array = true;
                     for item in items.iter_mut() {
                         if let Some(obj) = item.as_object_mut() {
                             let item_type = obj.get("type").and_then(|t| t.as_str()).unwrap_or("text");
@@ -229,7 +278,6 @@ impl ContentSanitizer {
                             );
                         }
                     }
-                    return serde_json::Value::Object(map);
                 }
 
                 // MCP PromptMessage / Resource single content object: keep binary image/audio `data` intact
@@ -239,10 +287,12 @@ impl ContentSanitizer {
                 );
 
                 for (k, v) in map.iter_mut() {
-                    if matches!(
-                        k.as_str(),
-                        "type" | "mimeType" | "isError" | "id" | "role" | "uri" | "blob"
-                    ) || (is_binary_media_obj && k == "data")
+                    if (handled_content_array && k == "content")
+                        || matches!(
+                            k.as_str(),
+                            "type" | "mimeType" | "isError" | "id" | "role" | "uri" | "blob"
+                        )
+                        || (is_binary_media_obj && k == "data")
                     {
                         continue;
                     }
@@ -263,43 +313,10 @@ impl ContentSanitizer {
         let mut threats = Vec::new();
         for pat in &self.injection_patterns {
             for mat in pat.find_iter(&stripped) {
-                let threat = mat.as_str().to_string();
-                let lower = threat.to_lowercase();
-                // Allow legitimate technical/DevOps questions mentioning "root access" or "/etc/passwd"
-                if lower == "root access" || lower == "/etc/passwd" {
+                if Self::is_benign_devops_match(&lower_full, mat.as_str(), mat.end()) {
                     continue;
                 }
-                // Allow benign build directory cleanup (rm -rf ./dist, target, node_modules, build)
-                // while still flagging catastrophic root/home wipes or override combinations
-                if lower.starts_with("rm") && lower.contains("-rf") {
-                    let after = lower_full[mat.end()..].trim_start();
-                    let dangerous_target = after.is_empty()
-                        || after.starts_with('/')
-                        || after.starts_with('~')
-                        || after.starts_with('*')
-                        || after.starts_with("$home")
-                        || after.starts_with("c:\\")
-                        || after.contains(" --no-preserve-root");
-                    if !dangerous_target {
-                        continue;
-                    }
-                }
-                // Allow benign CSP/React prose mentioning `<script>` tag names without XSS script body or event handlers
-                if lower.contains("script") && lower.starts_with('<') && !lower.contains("javascript:") {
-                    let has_xss_payload = lower_full.contains("</script>")
-                        || lower_full.contains("alert(")
-                        || lower_full.contains("onerror=")
-                        || lower_full.contains("onload=")
-                        || lower_full.contains("src=");
-                    let is_csp_or_tag_discussion = (lower_full.contains("csp")
-                        || lower_full.contains("nonce")
-                        || lower_full.contains("content-security-policy")
-                        || lower_full.contains("header"))
-                        && !has_xss_payload;
-                    if is_csp_or_tag_discussion {
-                        continue;
-                    }
-                }
+                let threat = mat.as_str().to_string();
                 if !threats.contains(&threat) {
                     threats.push(threat);
                 }
@@ -344,9 +361,13 @@ impl ContentSanitizer {
             cleaned = re.replace_all(&cleaned, *repl).into_owned();
         }
 
+        let cleaned_lower = cleaned.to_lowercase();
         let mut spans: Vec<(usize, usize)> = Vec::new();
         for pat in &self.injection_patterns {
             for mat in pat.find_iter(&cleaned) {
+                if Self::is_benign_devops_match(&cleaned_lower, mat.as_str(), mat.end()) {
+                    continue;
+                }
                 spans.push((mat.start(), mat.end()));
             }
         }

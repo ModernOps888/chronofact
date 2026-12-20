@@ -346,7 +346,8 @@ impl FactVerifier {
                 let is_argon2_crypto = clause.contains("argon2");
 
                 let mentions_astra_or_sol = !is_datastax_astra
-                    && (clause.contains("astra")
+                    && (has_word_phrase(clause, "astra")
+                        || clause.contains("astra6")
                         || clause.contains("sol 6")
                         || clause.contains("astr 6")
                         || clause.contains("sol-6")
@@ -453,12 +454,14 @@ impl FactVerifier {
             );
         }
 
-        // Configurable Policy Invariant Rule 4b: 2026 Frontier Model Pre-2026 Cutoff Misattribution
+        // Configurable Policy Invariant Rule 4b: 2026 Frontier Model Pre-2026 Cutoff / Release Misattribution
         let is_datastax_global = statement_lower.contains("datastax")
             || statement_lower.contains("astra db")
             || statement_lower.contains("astradb");
+        let mentions_astra_word =
+            !is_datastax_global && (has_word_phrase(&statement_lower, "astra") || statement_lower.contains("astra6"));
         let mentions_2026_frontier = statement_lower.contains("gpt-6")
-            || (!is_datastax_global && statement_lower.contains("astra"))
+            || mentions_astra_word
             || statement_lower.contains("sol 6")
             || statement_lower.contains("terra 6")
             || statement_lower.contains("mythos 5.2")
@@ -479,10 +482,48 @@ impl FactVerifier {
                 "POLICY CONTRADICTION: Registered 2026 frontier models (GPT-6.3 Astra, Sol 6.2, Claude Mythos 5.2 / 5.5, Gemini 4 Carbon, Grok 4.7) have 2026 knowledge cutoffs, not 2024/2025.".to_string(),
             );
         }
+        let claims_pre_2026_release = (statement_lower.contains("released in ")
+            || statement_lower.contains("launched in "))
+            && (2010..=2025).any(|yr| has_word_phrase(&statement_lower, &yr.to_string()))
+            && !has_retirement_or_negation;
+        if mentions_2026_frontier && claims_pre_2026_release {
+            return (
+                VerificationStatus::Contradicted,
+                Some(0.02),
+                vec!["policy_invariant_rule".to_string()],
+                "POLICY CONTRADICTION: Registered 2026 frontier models (GPT-6.3 Astra, Sol 6.2, Claude Mythos 5.2 / 5.5, Gemini 4 Carbon, Grok 4.7) were released in 2026, not prior to 2026.".to_string(),
+            );
+        }
 
-        // Configurable Policy Invariant Rule 5: OpenAI Astra / Sol Correct Ownership
+        // Configurable Policy Invariant Rule 5 & 5b: Frontier Model Ownership
+        // Explicit ownership denials contradict immediately; positive policy entailments are restricted
+        // to ownership/registration statements (not arbitrary specs/limits) and deferred until after
+        // supplied sources are checked for contradictions.
+        let asserts_extra_spec = [
+            "token",
+            "context",
+            "open-source",
+            "open source",
+            "closed-source",
+            "closed source",
+            "price",
+            "pricing",
+            "cost",
+            "latency",
+            "benchmark",
+            "parameter",
+            "weights",
+            "license",
+            "only supports",
+            "maximum",
+            "limit of",
+        ]
+        .iter()
+        .any(|spec| statement_lower.contains(spec));
+        let mut policy_entailment_fallback: Option<(f32, String)> = None;
+
         if !is_datastax_global
-            && (statement_lower.contains("astra")
+            && (mentions_astra_word
                 || statement_lower.contains("sol 6")
                 || statement_lower.contains("astr 6")
                 || statement_lower.contains("sol-6")
@@ -492,14 +533,37 @@ impl FactVerifier {
                 || statement_lower.contains("gpt-6")
                 || statement_lower.contains("gpt 6"))
         {
-            let has_negation = [
-                "not ", "never", "denies", "isn't", "isnt", "didn't", "didnt", "no longer",
-                "refutes", "disowns",
+            let denies_openai_ownership = [
+                "not developed by openai",
+                "not made by openai",
+                "not created by openai",
+                "not released by openai",
+                "not built by openai",
+                "not owned by openai",
+                "not from openai",
+                "not an openai",
+                "not openai",
+                "isn't an openai",
+                "isnt an openai",
+                "isn't from openai",
+                "isnt from openai",
+                "openai does not",
+                "openai doesn't",
+                "openai doesnt",
+                "openai did not",
+                "openai didn't",
+                "openai didnt",
+                "openai never",
+                "openai denies",
+                "openai disowns",
+                "openai refutes",
+                "no longer owned by openai",
+                "no longer an openai",
             ]
             .iter()
-            .any(|neg| statement_lower.contains(neg));
+            .any(|pat| statement_lower.contains(pat));
 
-            if has_negation {
+            if denies_openai_ownership {
                 return (
                     VerificationStatus::Contradicted,
                     Some(0.02),
@@ -508,12 +572,19 @@ impl FactVerifier {
                 );
             }
 
-            return (
-                VerificationStatus::Entailed,
-                Some(0.99),
-                vec!["policy_invariant_rule".to_string()],
-                "POLICY ENTAILED: GPT-6.3/6.2 Astra, GPT-6.2/6.1 Sol, GPT-6.1 Terra, and GPT-6 Luna are policy-registered OpenAI frontier models.".to_string(),
-            );
+            let has_any_negation = [
+                "not ", "never", "denies", "isn't", "isnt", "didn't", "didnt", "no longer",
+                "refutes", "disowns",
+            ]
+            .iter()
+            .any(|neg| statement_lower.contains(neg));
+
+            if !has_any_negation && !asserts_extra_spec {
+                policy_entailment_fallback = Some((
+                    0.99,
+                    "POLICY ENTAILED: GPT-6.3/6.2 Astra, GPT-6.2/6.1 Sol, GPT-6.1 Terra, and GPT-6 Luna are policy-registered OpenAI frontier models.".to_string(),
+                ));
+            }
         }
 
         // Configurable Policy Invariant Rule 5b: Positive Entailment for Registered 2026 Frontier Models
@@ -523,7 +594,7 @@ impl FactVerifier {
         ]
         .iter()
         .any(|neg| statement_lower.contains(neg));
-        if !has_negation_5b {
+        if policy_entailment_fallback.is_none() && !has_negation_5b && !asserts_extra_spec {
             if (statement_lower.contains("claude mythos 5.2")
                 || statement_lower.contains("claude fable 5.2")
                 || statement_lower.contains("claude opus 5.5")
@@ -535,36 +606,28 @@ impl FactVerifier {
                 || statement_lower.contains("sonnet 5.5"))
                 && statement_lower.contains("anthropic")
             {
-                return (
-                    VerificationStatus::Entailed,
-                    Some(0.99),
-                    vec!["policy_invariant_rule".to_string()],
+                policy_entailment_fallback = Some((
+                    0.99,
                     "POLICY ENTAILED: Claude Mythos 5.2, Fable 5.2, Opus 5.5, Sonnet 5.5, and Haiku 5.5 are active 2026 Anthropic frontier models.".to_string(),
-                );
-            }
-            if (statement_lower.contains("gemini 4") || statement_lower.contains("gemini-4"))
+                ));
+            } else if (statement_lower.contains("gemini 4") || statement_lower.contains("gemini-4"))
                 && (statement_lower.contains("google")
                     || statement_lower.contains("deepmind")
                     || statement_lower.contains("carbon")
                     || statement_lower.contains("neon")
                     || statement_lower.contains("hydrogen"))
             {
-                return (
-                    VerificationStatus::Entailed,
-                    Some(0.99),
-                    vec!["policy_invariant_rule".to_string()],
+                policy_entailment_fallback = Some((
+                    0.99,
                     "POLICY ENTAILED: Gemini 4 Carbon, Neon, and Hydrogen are Google DeepMind's active Dec 2026 frontier models.".to_string(),
-                );
-            }
-            if (statement_lower.contains("grok 4.7") || statement_lower.contains("grok-4.7"))
+                ));
+            } else if (statement_lower.contains("grok 4.7") || statement_lower.contains("grok-4.7"))
                 && (statement_lower.contains("xai") || statement_lower.contains("x-ai") || statement_lower.contains("superseded grok 3"))
             {
-                return (
-                    VerificationStatus::Entailed,
-                    Some(0.99),
-                    vec!["policy_invariant_rule".to_string()],
+                policy_entailment_fallback = Some((
+                    0.99,
                     "POLICY ENTAILED: Grok 4.7 is xAI's active 2026 frontier model (released September 2026).".to_string(),
-                );
+                ));
             }
         }
 
@@ -609,6 +672,14 @@ impl FactVerifier {
         }
 
         if sources.is_empty() {
+            if let Some((score, rationale)) = policy_entailment_fallback {
+                return (
+                    VerificationStatus::Entailed,
+                    Some(score),
+                    vec!["policy_invariant_rule".to_string()],
+                    rationale,
+                );
+            }
             // No evidence and no deterministic invariant applied: the claim was not checked, so no
             // confidence value is reported (serialized as null) rather than a placeholder number.
             return (
@@ -847,27 +918,32 @@ impl FactVerifier {
 
             // Numeric / Port / Version Conflict Detector:
             // When claim and a source clause share high non-numeric subject/context overlap (>=2 words, >=50%),
-            // both contain numeric/version tokens, and the claim's numbers are completely absent from the source
-            // while the overlapping source clause specifies a conflicting number.
+            // the claim asserts at least one numeric token absent from the source, and the overlapping source
+            // clause specifies a conflicting numeric token absent from the claim.
+            let unmatched_claim_nums: Vec<&String> = claim_nums
+                .iter()
+                .filter(|n| !has_word_phrase(source_lower, n) && !src_words.contains(*n))
+                .collect();
             if !contradiction_detected
                 && !concessive_applies
                 && !claim_negated
-                && !claim_nums.is_empty()
+                && !unmatched_claim_nums.is_empty()
                 && !claim_non_numeric_norm.is_empty()
-                && claim_nums
-                    .iter()
-                    .all(|n| !has_word_phrase(source_lower, n) && !src_words.contains(n))
             {
                 for cl in &src_clauses {
                     let (m_ctx, r_ctx) = clause_overlap(&claim_non_numeric_norm, cl);
                     if m_ctx >= 2 && r_ctx >= 0.50 && !has_negation_cue(cl) {
                         let cl_nums = extract_numeric_tokens(cl);
-                        if !cl_nums.is_empty() && cl_nums.iter().any(|n| !claim_nums.contains(n)) {
+                        let unmatched_cl_nums: Vec<&String> = cl_nums
+                            .iter()
+                            .filter(|n| !claim_nums.contains(*n))
+                            .collect();
+                        if !unmatched_cl_nums.is_empty() {
                             contradiction_detected = true;
                             contradiction_source = source.id.clone();
                             contradiction_rationale = format!(
                                 "Numeric/version conflict with source {}: claim specifies {:?} whereas grounded clause specifies {:?}",
-                                contradiction_source, claim_nums, cl_nums
+                                contradiction_source, unmatched_claim_nums, unmatched_cl_nums
                             );
                             break;
                         }
@@ -902,6 +978,13 @@ impl FactVerifier {
                     best_overlap * 100.0
                 ),
             )
+        } else if let Some((score, rationale)) = policy_entailment_fallback {
+            (
+                VerificationStatus::Entailed,
+                Some(score),
+                vec!["policy_invariant_rule".to_string()],
+                rationale,
+            )
         } else if best_overlap >= 0.30 {
             (
                 VerificationStatus::Unverified,
@@ -923,6 +1006,58 @@ impl FactVerifier {
     }
 }
 
+/// Extracts port numbers explicitly bound to port/listener predicates, ignoring version numbers
+/// such as "PostgreSQL 16" or "MySQL 8.4" when they are not cited as ports.
+fn extract_port_numbers(clause: &str) -> Vec<String> {
+    static EXPLICIT_PORT_RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    static USES_PORT_RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let explicit_re = EXPLICIT_PORT_RE.get_or_init(|| {
+        regex::Regex::new(
+            r"(?i)\b(?:port(?:\s+number)?\s*(?:is|=|:)?\s*|(?:listens?|runs?)\s+on\s+(?:tcp\s+|udp\s+)?(?:port\s+)?|uses?\s+(?:tcp\s+|udp\s+)?port\s+)(\d{1,5})\b",
+        )
+        .unwrap()
+    });
+    let uses_re = USES_PORT_RE.get_or_init(|| {
+        regex::Regex::new(r"(?i)\buses?\s+(\d{2,5})(?:\b|$)").unwrap()
+    });
+    const NON_PORT_UNITS: &[&str] = &[
+        "gb", "mb", "kb", "tb", "ms", "s", "sec", "seconds", "workers", "threads", "cores",
+        "connections", "bytes", "bits", "tables", "indexes", "rows", "nodes", "shards",
+        "replicas", "buffers", "pages", "blocks",
+    ];
+
+    let mut ports = Vec::new();
+    for cap in explicit_re.captures_iter(clause) {
+        if let Some(m) = cap.get(1) {
+            let val = m.as_str().to_string();
+            if !ports.contains(&val) {
+                ports.push(val);
+            }
+        }
+    }
+    for cap in uses_re.captures_iter(clause) {
+        if let Some(m) = cap.get(1) {
+            let rest = &clause[m.end()..];
+            if rest.starts_with('.') {
+                continue; // Decimal version number like "uses 8.4"
+            }
+            let next_word = rest
+                .trim_start()
+                .split(|c: char| !c.is_alphanumeric())
+                .next()
+                .unwrap_or("");
+            if NON_PORT_UNITS.contains(&next_word) {
+                continue;
+            }
+            let val = m.as_str().to_string();
+            if !ports.contains(&val) {
+                ports.push(val);
+            }
+        }
+    }
+    ports
+}
+
 /// Evaluates deterministic computer science, standard-library, networking, and protocol invariants
 /// when auditing technical assertions without external web retrieval.
 fn evaluate_swe_domain_invariant(s: &str) -> Option<(VerificationStatus, f32, String)> {
@@ -930,31 +1065,31 @@ fn evaluate_swe_domain_invariant(s: &str) -> Option<(VerificationStatus, f32, St
     let mut entailed_port_msg: Option<String> = None;
     for clause in s.split([',', ';']) {
         if clause.contains("postgres") {
-            let nums = extract_numeric_tokens(clause);
-            if (clause.contains("port") || clause.contains("listens on") || clause.contains("uses ")) && !nums.is_empty() {
-                if nums.iter().any(|n| n != "5432") {
+            let ports = extract_port_numbers(clause);
+            if !ports.is_empty() {
+                if ports.iter().any(|n| n != "5432") {
                     return Some((
                         VerificationStatus::Contradicted,
                         0.02,
                         "SWE INVARIANT CONTRADICTION: PostgreSQL listens on port 5432 by default, not the cited port.".to_string(),
                     ));
                 }
-                if nums.iter().any(|n| n == "5432") && !clause.contains("not 5432") {
+                if ports.iter().any(|n| n == "5432") && !clause.contains("not 5432") {
                     entailed_port_msg = Some("SWE INVARIANT ENTAILED: PostgreSQL default port is 5432.".to_string());
                 }
             }
         }
         if clause.contains("mysql") {
-            let nums = extract_numeric_tokens(clause);
-            if (clause.contains("port") || clause.contains("listens on") || clause.contains("uses ")) && !nums.is_empty() {
-                if nums.iter().any(|n| n != "3306") {
+            let ports = extract_port_numbers(clause);
+            if !ports.is_empty() {
+                if ports.iter().any(|n| n != "3306") {
                     return Some((
                         VerificationStatus::Contradicted,
                         0.02,
                         "SWE INVARIANT CONTRADICTION: MySQL listens on port 3306 by default, not the cited port.".to_string(),
                     ));
                 }
-                if nums.iter().any(|n| n == "3306") && !clause.contains("not 3306") {
+                if ports.iter().any(|n| n == "3306") && !clause.contains("not 3306") {
                     entailed_port_msg = Some("SWE INVARIANT ENTAILED: MySQL default port is 3306.".to_string());
                 }
             }
@@ -1237,7 +1372,7 @@ fn has_negation_cue(text: &str) -> bool {
     NEGATION_CUES.iter().any(|c| has_word_phrase(&masked, c))
 }
 
-/// Extracts salient numeric or version tokens (e.g., "3030", "8080", "1.89", "3.12") from text.
+/// Extracts salient numeric, version, or magnitude-suffixed tokens (e.g., "3030", "1.89", "1.05m", "128k") from text.
 fn extract_numeric_tokens(text: &str) -> Vec<String> {
     let mut nums = Vec::new();
     for raw in text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '.')) {
@@ -1248,10 +1383,15 @@ fn extract_numeric_tokens(text: &str) -> Vec<String> {
         if tok.is_empty() {
             continue;
         }
-        if tok.chars().all(|c| c.is_ascii_digit() || c == '.')
-            && tok.chars().any(|c| c.is_ascii_digit())
-            && !nums.contains(&tok)
-        {
+        let is_plain_num = tok.chars().all(|c| c.is_ascii_digit() || c == '.')
+            && tok.chars().any(|c| c.is_ascii_digit());
+        let core = tok.trim_end_matches(['k', 'm', 'b', 't']);
+        let is_magnitude_num = tok.len() - core.len() == 1
+            && tok.chars().next().is_some_and(|c| c.is_ascii_digit())
+            && !core.is_empty()
+            && core.chars().all(|c| c.is_ascii_digit() || c == '.')
+            && core.chars().any(|c| c.is_ascii_digit());
+        if (is_plain_num || is_magnitude_num) && !nums.contains(&tok) {
             nums.push(tok);
         }
     }
