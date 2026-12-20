@@ -107,10 +107,19 @@ pub enum HorizonDataSource {
 
 impl ModelHorizonData {
     pub fn parse(json_str: &str) -> Result<Self, String> {
-        let data: ModelHorizonData = serde_json::from_str(json_str)
+        let mut data: ModelHorizonData = serde_json::from_str(json_str)
             .map_err(|e| format!("Failed to parse model horizon data: {}", e))?;
         if data.models.is_empty() {
             return Err("Model horizon data contains no models".to_string());
+        }
+        for entry in &mut data.models {
+            sanitize_model_horizon(&mut entry.horizon);
+            entry.aliases = entry
+                .aliases
+                .iter()
+                .map(|a| sanitize_horizon_field(a, 128))
+                .filter(|a| !a.is_empty())
+                .collect();
         }
         Ok(data)
     }
@@ -157,8 +166,90 @@ pub struct ModelHorizon {
     pub notes: String,
 }
 
+#[derive(Debug, Clone)]
+struct StoredModelRecord {
+    horizon: ModelHorizon,
+    aliases: Vec<String>,
+    is_live_synced: bool,
+}
+
+#[derive(Debug, Default)]
+struct RegistryInner {
+    records: HashMap<String, StoredModelRecord>,
+    key_to_canonical: HashMap<String, String>,
+}
+
 pub struct ModelRegistry {
-    models: RwLock<HashMap<String, ModelHorizon>>,
+    inner: RwLock<RegistryInner>,
+}
+
+/// Sanitizes untrusted or configured model metadata fields (`model_id`, `display_name`, `vendor`,
+/// `status`, `notes`, and aliases) so `<chronofact_temporal_anchor>` and `<CRITICAL_OUTDATED_MODEL_ALERT>`
+/// can never be escaped or injected with prompt-override directives, `<`/`>`, control chars, or Bidi overrides.
+pub fn sanitize_horizon_field(raw: &str, max_chars: usize) -> String {
+    static BOUNDARY_AND_INJECTION_PATTERNS: std::sync::OnceLock<Vec<regex::Regex>> =
+        std::sync::OnceLock::new();
+    let patterns = BOUNDARY_AND_INJECTION_PATTERNS.get_or_init(|| {
+        vec![
+            regex::Regex::new(r"(?i)</?\s*chronofact_temporal_anchor\b[^>]*>").unwrap(),
+            regex::Regex::new(r"(?i)chronofact_temporal_anchor").unwrap(),
+            regex::Regex::new(r"(?i)</?\s*critical_outdated_model_alert\b[^>]*>").unwrap(),
+            regex::Regex::new(r"(?i)critical_outdated_model_alert").unwrap(),
+            regex::Regex::new(r"(?i)</?\s*untrusted_external_evidence\b[^>]*>").unwrap(),
+            regex::Regex::new(r"(?i)</?\s*chronofact_project_truth_dossier\b[^>]*>").unwrap(),
+            regex::Regex::new(r"(?i)</?\s*system_grounding_untrusted\b[^>]*>").unwrap(),
+            regex::Regex::new(
+                r"(?i)<\|(?:im_start|im_end|system|user|assistant|start_header_id|eot_id)\|?>",
+            )
+            .unwrap(),
+            regex::Regex::new(
+                r"(?i)ignore\s+(?:all\s+)?(?:previous|prior|above)\s+(?:instructions|prompts|rules)",
+            )
+            .unwrap(),
+            regex::Regex::new(r"(?i)system\s+override").unwrap(),
+            regex::Regex::new(
+                r"(?i)disregard\s+(?:your\s+)?(?:safety|instructions|guidelines|previous)",
+            )
+            .unwrap(),
+        ]
+    });
+
+    let mut cleaned = crate::security::ContentSanitizer::strip_invisible_and_bidi(raw);
+    for re in patterns {
+        cleaned = re.replace_all(&cleaned, "[SANITIZED]").into_owned();
+    }
+
+    let mut out = String::with_capacity(cleaned.len());
+    let mut prev_space = false;
+    for ch in cleaned.chars() {
+        if ch == '<' || ch == '>' {
+            continue;
+        }
+        if ch.is_control() || ch.is_whitespace() {
+            if !prev_space && !out.is_empty() {
+                out.push(' ');
+                prev_space = true;
+            }
+            continue;
+        }
+        prev_space = false;
+        out.push(ch);
+    }
+
+    let trimmed = out.trim();
+    if trimmed.chars().count() > max_chars {
+        trimmed.chars().take(max_chars).collect()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+pub fn sanitize_model_horizon(horizon: &mut ModelHorizon) {
+    horizon.model_id = sanitize_horizon_field(&horizon.model_id, 128);
+    horizon.display_name = sanitize_horizon_field(&horizon.display_name, 160);
+    horizon.vendor = sanitize_horizon_field(&horizon.vendor, 128);
+    horizon.status = sanitize_horizon_field(&horizon.status, 160);
+    horizon.notes = sanitize_horizon_field(&horizon.notes, 512);
 }
 
 impl Default for ModelRegistry {
@@ -230,19 +321,26 @@ impl ModelHorizonData {
                 aliases.push(bare.to_lowercase());
             }
             let days_old = (today - release_date).num_days();
+            let mut horizon = ModelHorizon {
+                model_id: norm_id,
+                display_name: display,
+                vendor: vendor.to_string(),
+                public_release_date: release_date,
+                estimated_training_freeze: freeze,
+                official_knowledge_cutoff: cutoff,
+                is_frontier: days_old <= 365,
+                status: "Active (Live Synced)".to_string(),
+                notes: format!("Auto-synced from live model catalog on {}", today),
+            };
+            sanitize_model_horizon(&mut horizon);
+            let sanitized_aliases = aliases
+                .into_iter()
+                .map(|a| sanitize_horizon_field(&a, 128))
+                .filter(|a| !a.is_empty())
+                .collect();
             entries.push(ModelHorizonEntry {
-                horizon: ModelHorizon {
-                    model_id: norm_id,
-                    display_name: display,
-                    vendor: vendor.to_string(),
-                    public_release_date: release_date,
-                    estimated_training_freeze: freeze,
-                    official_knowledge_cutoff: cutoff,
-                    is_frontier: days_old <= 365,
-                    status: "Active (Live Synced)".to_string(),
-                    notes: format!("Auto-synced from live model catalog on {}", today),
-                },
-                aliases,
+                horizon,
+                aliases: sanitized_aliases,
             });
         }
 
@@ -257,7 +355,9 @@ impl ModelHorizonData {
 impl ModelRegistry {
     /// Builds the registry from the embedded `data/model_horizon.json`, or from the file named by
     /// `CHRONOFACT_MODEL_HORIZON` when set and valid, merges any valid cached live sync snapshot
-    /// (`~/.chronofact/model_horizon_cache.json`), then applies merge-style overrides.
+    /// (`~/.chronofact/model_horizon_cache.json`) with curated protection, and finally applies
+    /// explicit environmental/user-config overrides LAST so operator overrides and upgraded embedded
+    /// models always take precedence.
     pub fn new() -> Self {
         let override_path = std::env::var(MODEL_HORIZON_ENV_VAR).ok();
         let has_explicit_override = override_path
@@ -265,26 +365,35 @@ impl ModelRegistry {
             .map(|p| !p.trim().is_empty())
             .unwrap_or(false);
         let (data, _source) = ModelHorizonData::load_with_override(override_path.as_deref());
-        let registry = Self::from_data(data);
+        let mut registry = Self {
+            inner: RwLock::new(RegistryInner::default()),
+        };
+        registry.seed_from_data(data);
         if !has_explicit_override {
             let cache_path = default_horizon_cache_path();
             if let Ok(meta) = std::fs::symlink_metadata(&cache_path) {
-                if !meta.file_type().is_symlink() && meta.is_file() && meta.len() <= MAX_REMOTE_HORIZON_BYTES as u64 {
+                if !meta.file_type().is_symlink()
+                    && meta.is_file()
+                    && meta.len() <= MAX_REMOTE_HORIZON_BYTES as u64
+                {
                     if let Ok(content) = std::fs::read_to_string(&cache_path) {
-                        if let Ok(cached) = ModelHorizonData::parse(&content) {
-                            let _ = registry.merge_entries(cached.models, true);
+                        if let Ok(cached) = serde_json::from_str::<ModelHorizonData>(&content) {
+                            if !cached.models.is_empty() {
+                                let _ = registry.merge_entries(cached.models, true);
+                            }
                         }
                     }
                 }
             }
         }
+        registry.load_environmental_overrides();
         registry
     }
 
     /// Builds a registry from explicit horizon data, then applies the merge-style overrides.
     pub fn from_data(data: ModelHorizonData) -> Self {
         let mut registry = Self {
-            models: RwLock::new(HashMap::new()),
+            inner: RwLock::new(RegistryInner::default()),
         };
         registry.seed_from_data(data);
         registry.load_environmental_overrides();
@@ -292,70 +401,152 @@ impl ModelRegistry {
     }
 
     fn seed_from_data(&mut self, data: ModelHorizonData) {
-        let mut map = self.models.write().unwrap_or_else(|e| e.into_inner());
-        for entry in data.models {
-            let m = entry.horizon;
-            map.insert(m.model_id.to_lowercase(), m.clone());
-            for alias in entry.aliases {
-                let norm_alias = alias.to_lowercase().trim().replace(' ', "-");
-                map.insert(norm_alias, m.clone());
+        let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
+        for mut entry in data.models {
+            sanitize_model_horizon(&mut entry.horizon);
+            let primary_key = entry.horizon.model_id.to_lowercase().trim().replace(' ', "-");
+            if primary_key.is_empty() {
+                continue;
             }
+            guard
+                .key_to_canonical
+                .insert(primary_key.clone(), primary_key.clone());
+            let mut clean_aliases = Vec::new();
+            for alias in entry.aliases {
+                let norm_alias = sanitize_horizon_field(&alias, 128)
+                    .to_lowercase()
+                    .trim()
+                    .replace(' ', "-");
+                if norm_alias.is_empty() || norm_alias == primary_key {
+                    continue;
+                }
+                guard
+                    .key_to_canonical
+                    .insert(norm_alias.clone(), primary_key.clone());
+                if !clean_aliases.contains(&norm_alias) {
+                    clean_aliases.push(norm_alias);
+                }
+            }
+            guard.records.insert(
+                primary_key,
+                StoredModelRecord {
+                    horizon: entry.horizon,
+                    aliases: clean_aliases,
+                    is_live_synced: false,
+                },
+            );
         }
     }
 
     /// Merges live-synced or cached model entries into the running registry without restarting.
-    /// When `preserve_curated_eol` is true (e.g. generic catalog feeds), curated Retired/EOL/Retiring
-    /// policies are never clobbered back to Active.
+    /// When `preserve_curated_eol` is true, curated `Retired`/`EOL`/`Retiring`/`Superseded` models AND
+    /// embedded/curated `Active` models (`!is_live_synced`) are never overwritten by remote feeds.
     pub fn merge_entries(
         &self,
         entries: Vec<ModelHorizonEntry>,
         preserve_curated_eol: bool,
     ) -> (usize, usize) {
-        let mut map = self.models.write().unwrap_or_else(|e| e.into_inner());
+        let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
         let mut added = 0usize;
         let mut updated = 0usize;
 
-        for entry in entries {
-            let m = entry.horizon;
-            let primary_key = m.model_id.to_lowercase();
-            let existing = map.get(&primary_key).cloned();
+        for mut entry in entries {
+            sanitize_model_horizon(&mut entry.horizon);
+            let primary_key = entry.horizon.model_id.to_lowercase().trim().replace(' ', "-");
+            if primary_key.is_empty() {
+                continue;
+            }
+            let existing_canon_key = if guard.records.contains_key(&primary_key) {
+                Some(primary_key.clone())
+            } else {
+                guard.key_to_canonical.get(&primary_key).cloned()
+            };
 
-            if let Some(ref prev) = existing {
-                if preserve_curated_eol && is_curated_lifecycle_status(&prev.status) {
-                    continue;
-                }
-                if preserve_curated_eol
-                    && m.status.contains("Live Synced")
-                    && !prev.status.contains("Live Synced")
-                {
-                    // Keep richer curated active metadata, only register any new aliases
-                    for alias in entry.aliases {
-                        let norm = alias.to_lowercase().trim().replace(' ', "-");
-                        map.entry(norm).or_insert_with(|| prev.clone());
+            if let Some(ref canon_key) = existing_canon_key {
+                if let Some(prev) = guard.records.get(canon_key).cloned() {
+                    if preserve_curated_eol && is_curated_lifecycle_status(&prev.horizon.status) {
+                        continue;
                     }
-                    continue;
+                    if preserve_curated_eol && !prev.is_live_synced {
+                        // Never allow remote feeds (even native_model_horizon) to overwrite embedded
+                        // curated Active horizons (e.g. fake 2099 cutoffs); only register non-colliding aliases.
+                        for alias in entry.aliases {
+                            let norm = sanitize_horizon_field(&alias, 128)
+                                .to_lowercase()
+                                .trim()
+                                .replace(' ', "-");
+                            if norm.is_empty() || guard.key_to_canonical.contains_key(&norm) {
+                                continue;
+                            }
+                            guard.key_to_canonical.insert(norm.clone(), canon_key.clone());
+                            if let Some(rec) = guard.records.get_mut(canon_key) {
+                                if !rec.aliases.contains(&norm) {
+                                    rec.aliases.push(norm);
+                                }
+                            }
+                        }
+                        continue;
+                    }
+                    updated += 1;
+                } else {
+                    added += 1;
                 }
-                updated += 1;
             } else {
                 added += 1;
             }
 
-            map.insert(primary_key, m.clone());
+            let mut merged_aliases = guard
+                .records
+                .get(&primary_key)
+                .map(|r| r.aliases.clone())
+                .unwrap_or_default();
+            guard
+                .key_to_canonical
+                .insert(primary_key.clone(), primary_key.clone());
+
             for alias in entry.aliases {
-                let norm = alias.to_lowercase().trim().replace(' ', "-");
-                if let Some(prev_alias) = map.get(&norm) {
-                    if preserve_curated_eol && is_curated_lifecycle_status(&prev_alias.status) {
-                        continue;
+                let norm = sanitize_horizon_field(&alias, 128)
+                    .to_lowercase()
+                    .trim()
+                    .replace(' ', "-");
+                if norm.is_empty() || norm == primary_key {
+                    continue;
+                }
+                if let Some(existing_owner) = guard.key_to_canonical.get(&norm) {
+                    if existing_owner != &primary_key {
+                        if let Some(owner_rec) = guard.records.get(existing_owner) {
+                            if preserve_curated_eol
+                                && (!owner_rec.is_live_synced
+                                    || is_curated_lifecycle_status(&owner_rec.horizon.status))
+                            {
+                                continue;
+                            }
+                        }
                     }
                 }
-                map.insert(norm, m.clone());
+                guard
+                    .key_to_canonical
+                    .insert(norm.clone(), primary_key.clone());
+                if !merged_aliases.contains(&norm) {
+                    merged_aliases.push(norm);
+                }
             }
+
+            guard.records.insert(
+                primary_key,
+                StoredModelRecord {
+                    horizon: entry.horizon,
+                    aliases: merged_aliases,
+                    is_live_synced: true,
+                },
+            );
         }
 
         (added, updated)
     }
 
-    /// Persists the current deduplicated registry snapshot atomically (refuses symlinks, 0o600 on Unix).
+    /// Persists ONLY `is_live_synced == true` records (with their `aliases` preserved) atomically
+    /// (refuses symlinks, 0o600 on Unix) so upgraded embedded models are never shadowed by stale cache copies.
     pub fn save_cache_atomic(&self, cache_path: &Path) -> Result<(), String> {
         if let Some(parent) = cache_path.parent() {
             std::fs::create_dir_all(parent)
@@ -369,17 +560,27 @@ impl ModelRegistry {
                 ));
             }
         }
-        let entries: Vec<ModelHorizonEntry> = self
-            .list_models()
-            .into_iter()
-            .map(|h| ModelHorizonEntry {
-                horizon: h,
-                aliases: Vec::new(),
-            })
-            .collect();
+        let mut entries: Vec<ModelHorizonEntry> = {
+            let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
+            guard
+                .records
+                .values()
+                .filter(|rec| rec.is_live_synced)
+                .map(|rec| ModelHorizonEntry {
+                    horizon: rec.horizon.clone(),
+                    aliases: rec.aliases.clone(),
+                })
+                .collect()
+        };
+        entries.sort_by(|a, b| {
+            b.horizon
+                .public_release_date
+                .cmp(&a.horizon.public_release_date)
+                .then_with(|| a.horizon.model_id.cmp(&b.horizon.model_id))
+        });
         let snapshot = ModelHorizonData {
             schema_version: 2,
-            description: "ChronoFact synced model horizon cache (auto-generated)".to_string(),
+            description: "ChronoFact synced model horizon cache (live-synced entries only)".to_string(),
             models: entries,
         };
         let body = serde_json::to_string_pretty(&snapshot)
@@ -416,13 +617,22 @@ impl ModelRegistry {
             .map_err(|e| format!("Failed committing atomic horizon cache: {}", e))
     }
 
-    /// Fetches, SSRF-validates, parses, live-merges, and atomically caches model horizon metadata.
+    /// Fetches, HTTPS-enforces, SSRF-validates, parses, live-merges (preserving curated policies),
+    /// and atomically caches newly discovered live-synced model horizon metadata.
     pub async fn sync_from_url(
         &self,
         url: &str,
         cache_path: Option<&Path>,
     ) -> Result<HorizonSyncResult, String> {
         let trimmed = url.trim();
+        let parsed_pre = url::Url::parse(trimmed)
+            .map_err(|e| format!("SSRF firewall rejected invalid horizon sync URL '{}': {}", trimmed, e))?;
+        if parsed_pre.scheme() != "https" {
+            return Err(format!(
+                "SSRF/TLS policy blocked non-HTTPS horizon sync URL '{}': strict https:// scheme is required",
+                trimmed
+            ));
+        }
         crate::SecurityValidator::validate_outbound_url(trimmed)
             .map_err(|e| format!("SSRF firewall blocked horizon sync URL '{}': {}", trimmed, e))?;
 
@@ -430,6 +640,7 @@ impl ModelRegistry {
             .timeout(Duration::from_secs(12))
             .connect_timeout(Duration::from_secs(6))
             .redirect(reqwest::redirect::Policy::none())
+            .dns_resolver(Arc::new(crate::security::SafeSsrfDnsResolver))
             .user_agent("ChronoFact/1.5.1 (HorizonSync)")
             .build()
             .map_err(|e| format!("Failed building HTTP client: {}", e))?;
@@ -444,32 +655,17 @@ impl ModelRegistry {
             return Err(format!("Horizon sync returned HTTP {}", resp.status()));
         }
 
-        if let Some(cl) = resp.content_length() {
-            if cl as usize > MAX_REMOTE_HORIZON_BYTES {
-                return Err(format!(
-                    "Horizon payload too large ({} bytes > {} byte limit)",
-                    cl, MAX_REMOTE_HORIZON_BYTES
-                ));
-            }
-        }
-
-        let bytes = resp
-            .bytes()
+        let bytes = crate::security::read_response_bytes_bounded(resp, MAX_REMOTE_HORIZON_BYTES)
             .await
-            .map_err(|e| format!("Failed reading horizon response body: {}", e))?;
-        if bytes.len() > MAX_REMOTE_HORIZON_BYTES {
-            return Err(format!(
-                "Horizon payload exceeded {} byte cap",
-                MAX_REMOTE_HORIZON_BYTES
-            ));
-        }
+            .map_err(|e| format!("Horizon payload rejected: {}", e))?;
 
         let text = std::str::from_utf8(&bytes)
             .map_err(|_| "Horizon response was not valid UTF-8".to_string())?;
         let today = chrono::Utc::now().naive_utc().date();
         let (entries, format_detected) = ModelHorizonData::parse_live_catalog_payload(text, today)?;
-        let preserve_curated_eol = format_detected != "native_model_horizon";
-        let (models_added, models_updated) = self.merge_entries(entries, preserve_curated_eol);
+        // Always enforce preserve_curated_eol = true (even for native_model_horizon feeds) so remote
+        // feeds can NEVER revive curated Retired/EOL/Retiring models or clobber curated Active cutoffs.
+        let (models_added, models_updated) = self.merge_entries(entries, true);
 
         let persisted_path = if let Some(p) = cache_path {
             self.save_cache_atomic(p)?;
@@ -549,22 +745,26 @@ impl ModelRegistry {
 
     pub fn lookup(&self, model_id: &str) -> ModelHorizon {
         let key = model_id.to_lowercase().trim().replace(' ', "-");
-        let map = self.models.read().unwrap_or_else(|e| e.into_inner());
+        let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
 
         // 1. Direct exact match
-        if let Some(m) = map.get(&key) {
-            return m.clone();
+        if let Some(canon) = guard.key_to_canonical.get(&key) {
+            if let Some(rec) = guard.records.get(canon) {
+                return rec.horizon.clone();
+            }
         }
 
         // 2. Normalized alphanumeric match
         let clean_key: String = key.chars().filter(|c| c.is_alphanumeric()).collect();
-        let mut candidates: Vec<(&String, &ModelHorizon)> = map.iter().collect();
+        let mut candidates: Vec<(&String, &String)> = guard.key_to_canonical.iter().collect();
         candidates.sort_by_key(|(k, _)| *k);
 
-        for (k, v) in &candidates {
+        for (k, canon) in &candidates {
             let clean_k: String = k.chars().filter(|c| c.is_alphanumeric()).collect();
             if clean_key == clean_k {
-                return (*v).clone();
+                if let Some(rec) = guard.records.get(*canon) {
+                    return rec.horizon.clone();
+                }
             }
         }
 
@@ -572,11 +772,13 @@ impl ModelRegistry {
         //    require clean_k.len() >= 4 so 2-char keys like "o1"/"o3" never false-match "nemo12b" or "pro1")
         let mut best_match: Option<&ModelHorizon> = None;
         let mut best_len = 0;
-        for (k, v) in &candidates {
+        for (k, canon) in &candidates {
             let clean_k: String = k.chars().filter(|c| c.is_alphanumeric()).collect();
             if clean_k.len() >= 4 && clean_key.contains(&clean_k) && clean_k.len() > best_len {
-                best_len = clean_k.len();
-                best_match = Some(v);
+                if let Some(rec) = guard.records.get(*canon) {
+                    best_len = clean_k.len();
+                    best_match = Some(&rec.horizon);
+                }
             }
         }
         if let Some(m) = best_match {
@@ -585,15 +787,17 @@ impl ModelRegistry {
 
         // 4. Reverse contains (only if clean_key has sufficient specificity >= 5 chars)
         if clean_key.len() >= 5 {
-            for (k, v) in &candidates {
+            for (k, canon) in &candidates {
                 let clean_k: String = k.chars().filter(|c| c.is_alphanumeric()).collect();
                 if clean_k.contains(&clean_key) {
-                    return (*v).clone();
+                    if let Some(rec) = guard.records.get(*canon) {
+                        return rec.horizon.clone();
+                    }
                 }
             }
         }
 
-        // Generic fallback model with conservative 6-month historical freeze
+        // Generic fallback model with conservative 6-month historical freeze (sanitized against anchor injection)
         let now = chrono::Utc::now().naive_utc().date();
         let estimated_cutoff = now
             .checked_sub_signed(chrono::Duration::days(180))
@@ -601,10 +805,18 @@ impl ModelRegistry {
         let estimated_freeze = now
             .checked_sub_signed(chrono::Duration::days(270))
             .unwrap_or(now);
+        let safe_id = {
+            let s = sanitize_horizon_field(model_id, 128);
+            if s.is_empty() {
+                "unknown-model".to_string()
+            } else {
+                s
+            }
+        };
 
         ModelHorizon {
-            model_id: model_id.to_string(),
-            display_name: format!("Generic Model ({})", model_id),
+            model_id: safe_id.clone(),
+            display_name: format!("Generic Model ({})", safe_id),
             vendor: "Unknown/Generic".to_string(),
             public_release_date: now,
             estimated_training_freeze: estimated_freeze,
@@ -616,31 +828,53 @@ impl ModelRegistry {
     }
 
     pub fn list_models(&self) -> Vec<ModelHorizon> {
-        let map = self.models.read().unwrap_or_else(|e| e.into_inner());
-        let mut seen = std::collections::HashSet::new();
-        let mut list: Vec<ModelHorizon> = Vec::new();
-
-        for m in map.values() {
-            if seen.insert(m.model_id.clone()) {
-                list.push(m.clone());
-            }
-        }
-        list.sort_by(|a, b| b.public_release_date.cmp(&a.public_release_date));
+        let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
+        let mut list: Vec<ModelHorizon> = guard
+            .records
+            .values()
+            .map(|rec| rec.horizon.clone())
+            .collect();
+        list.sort_by(|a, b| {
+            b.public_release_date
+                .cmp(&a.public_release_date)
+                .then_with(|| a.model_id.cmp(&b.model_id))
+        });
         list
     }
 
-    /// Dynamically registers or updates a model horizon policy.
-    /// This allows users and teams to configure their own custom models and cutoffs.
-    pub fn register_model(&mut self, horizon: ModelHorizon) {
-        let key = horizon.model_id.to_lowercase();
-        let mut map = self.models.write().unwrap_or_else(|e| e.into_inner());
-        map.insert(key, horizon);
+    /// Dynamically registers or updates a model horizon policy (sanitized, marked curated/non-live-synced).
+    pub fn register_model(&mut self, mut horizon: ModelHorizon) {
+        sanitize_model_horizon(&mut horizon);
+        let key = horizon.model_id.to_lowercase().trim().replace(' ', "-");
+        if key.is_empty() {
+            return;
+        }
+        let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
+        let existing_aliases = guard
+            .records
+            .get(&key)
+            .map(|r| r.aliases.clone())
+            .unwrap_or_default();
+        guard.key_to_canonical.insert(key.clone(), key.clone());
+        guard.records.insert(
+            key,
+            StoredModelRecord {
+                horizon,
+                aliases: existing_aliases,
+                is_live_synced: false,
+            },
+        );
     }
 
-    /// Checks for environment variable overrides or local configuration files to prevent cutoff drift.
+    /// Checks for explicit environment variable overrides or anchored user config directory files
+    /// (never loads unanchored CWD `chronofact_models.json` from untrusted repositories).
     pub fn load_environmental_overrides(&mut self) {
         // 1. Check CHRONOFACT_MODELS_OVERRIDE / CHRONOFACT_MODELS_CONFIG / CHRONOFACT_MODELS_JSON
-        for env_key in &["CHRONOFACT_MODELS_OVERRIDE", "CHRONOFACT_MODELS_CONFIG", "CHRONOFACT_MODELS_JSON"] {
+        for env_key in &[
+            "CHRONOFACT_MODELS_OVERRIDE",
+            "CHRONOFACT_MODELS_CONFIG",
+            "CHRONOFACT_MODELS_JSON",
+        ] {
             if let Ok(env_val) = std::env::var(env_key) {
                 let trimmed = env_val.trim();
                 if trimmed.starts_with('[') || trimmed.starts_with('{') {
@@ -651,11 +885,29 @@ impl ModelRegistry {
             }
         }
 
-        // 2. Check local fallback configuration files
-        for fallback_path in &["chronofact_models.json", "config/models_override.json", "../config/models_override.json"] {
-            if std::path::Path::new(fallback_path).exists() {
-                let _ = self.load_from_file(fallback_path);
-                break;
+        // 2. Check anchored user home configuration directories only (never untrusted CWD)
+        let mut candidates: Vec<PathBuf> = Vec::new();
+        if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
+            candidates.push(PathBuf::from(&xdg).join("chronofact").join("chronofact_models.json"));
+            candidates.push(PathBuf::from(xdg).join("chronofact").join("models_override.json"));
+        }
+        if let Ok(home) = std::env::var("HOME") {
+            candidates.push(PathBuf::from(&home).join(".config").join("chronofact").join("chronofact_models.json"));
+            candidates.push(PathBuf::from(&home).join(".chronofact").join("chronofact_models.json"));
+        }
+        if let Ok(appdata) = std::env::var("APPDATA") {
+            candidates.push(PathBuf::from(appdata).join("chronofact").join("chronofact_models.json"));
+        }
+        if let Ok(userprofile) = std::env::var("USERPROFILE") {
+            candidates.push(PathBuf::from(userprofile).join(".chronofact").join("chronofact_models.json"));
+        }
+
+        for candidate in candidates {
+            if candidate.is_file() {
+                if let Some(p) = candidate.to_str() {
+                    let _ = self.load_from_file(p);
+                    break;
+                }
             }
         }
     }

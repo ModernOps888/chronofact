@@ -297,7 +297,8 @@ impl TfidfToolRouter {
             })
             .filter(|(i, score)| {
                 let tool = &tools[*i];
-                let is_pinned = (!is_conceptual && tool.is_pinned) || (!is_conceptual && self.always_retained.contains(&tool.name));
+                let is_pinned = !is_conceptual
+                    && (tool.is_pinned || self.always_retained.contains(&tool.name));
                 is_pinned || *score >= threshold
             })
             .collect();

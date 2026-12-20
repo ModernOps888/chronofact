@@ -38,6 +38,9 @@ pub use research::{
     ContentExtractor, PackageEcosystem, PackageMetadata, PackageRegistryClient, SearchEngine,
     SourceChunk,
 };
-pub use security::{redact_secrets, ContentSanitizer, RateLimiter, SecurityError, SecurityValidator};
+pub use security::{
+    read_response_bytes_bounded, redact_secrets, ContentSanitizer, RateLimiter,
+    SafeSsrfDnsResolver, SecurityError, SecurityValidator, StaticGatewayDnsResolver,
+};
 pub use temporal::{HorizonAnalysis, HorizonCalculator, ModelHorizon, ModelRegistry, TemporalScanner};
 

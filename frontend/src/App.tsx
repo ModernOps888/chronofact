@@ -166,7 +166,7 @@ export const App: React.FC = () => {
                 </h1>
                 <span className="text-[11px] font-mono px-2.5 py-0.5 rounded-full bg-emerald-500/10 text-emerald-300 border border-emerald-400/30 font-bold flex items-center gap-1.5">
                   <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
-                  v1.5.0 • 4-PILLAR BACKBONE
+                  v1.5.1 • 4-PILLAR BACKBONE
                 </span>
               </div>
               <p className="text-xs text-slate-400 font-mono mt-0.5">

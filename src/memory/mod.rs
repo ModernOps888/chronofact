@@ -17,7 +17,8 @@ pub const DEFAULT_MAX_TELEMETRY_ROWS: usize = 2_000;
 
 use rusqlite::Connection;
 use std::path::Path;
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 #[derive(Clone)]
 pub struct MemoryEngine {
@@ -27,9 +28,10 @@ pub struct MemoryEngine {
 impl MemoryEngine {
     pub fn new_in_memory() -> Result<Self, rusqlite::Error> {
         let conn = Connection::open_in_memory()?;
+        let _ = conn.busy_timeout(Duration::from_millis(5000));
         let _ = conn.execute_batch(
             "PRAGMA foreign_keys = ON; \
-             PRAGMA busy_timeout = 100; \
+             PRAGMA busy_timeout = 5000; \
              PRAGMA temp_store = MEMORY;",
         );
         EpisodicLedger::init_tables(&conn)?;
@@ -44,9 +46,10 @@ impl MemoryEngine {
 
     pub fn open<P: AsRef<Path>>(path: P) -> Result<Self, rusqlite::Error> {
         let conn = Connection::open(path)?;
+        let _ = conn.busy_timeout(Duration::from_millis(5000));
         let _ = conn.execute_batch(
             "PRAGMA journal_mode=WAL; \
-             PRAGMA busy_timeout=100; \
+             PRAGMA busy_timeout=5000; \
              PRAGMA synchronous=NORMAL; \
              PRAGMA foreign_keys=ON; \
              PRAGMA cache_size=-64000; \
@@ -65,6 +68,19 @@ impl MemoryEngine {
 
     fn get_conn(&self) -> std::sync::MutexGuard<'_, Connection> {
         self.conn.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Offloads synchronous SQLite execution onto Tokio's blocking threadpool so async HTTP and MCP
+    /// worker threads never block on mutex contention or WAL checkpoints.
+    pub async fn run_blocking<T, F>(&self, op: F) -> Result<T, rusqlite::Error>
+    where
+        T: Send + 'static,
+        F: FnOnce(MemoryEngine) -> Result<T, rusqlite::Error> + Send + 'static,
+    {
+        let engine = self.clone();
+        tokio::task::spawn_blocking(move || op(engine))
+            .await
+            .map_err(|e| rusqlite::Error::InvalidParameterName(format!("SQLite blocking task failed: {}", e)))?
     }
 
     pub fn record_session(&self, session: &SessionSummary) -> Result<(), rusqlite::Error> {
@@ -191,8 +207,9 @@ impl MemoryEngine {
         })
     }
 
-    /// Runs bounded retention pruning on append-only telemetry tables, optional entity deletion
-    /// or stale-entity pruning, and checkpoints/truncates the SQLite WAL file.
+    /// Runs bounded transactional retention pruning on append-only telemetry tables (rolling up
+    /// pruned cost totals so `get_cost_totals()` never decreases), optional entity deletion or
+    /// stale-entity pruning, and checkpoints/truncates the SQLite WAL file.
     pub fn prune_maintenance(
         &self,
         max_rows_per_table: usize,
@@ -200,19 +217,78 @@ impl MemoryEngine {
         entity_id: Option<&str>,
         stale_entity_days: Option<i64>,
     ) -> Result<RetentionReport, rusqlite::Error> {
+        if let Some(days) = stale_entity_days {
+            if days <= 0 {
+                return Err(rusqlite::Error::InvalidParameterName(
+                    "stale_entity_days must be a positive integer (> 0)".to_string(),
+                ));
+            }
+        }
         with_busy_retry(|| {
             let conn = self.get_conn();
-            let mut report = EpisodicLedger::prune_append_only_tables(&conn, max_rows_per_table)?;
-            if let Some(eid) = entity_id.map(str::trim).filter(|s| !s.is_empty()) {
-                report.stale_entities_deleted += SemanticEntityGraph::delete_entity(&conn, eid)?;
+            conn.execute_batch("SAVEPOINT chronofact_prune_maintenance;")?;
+            let tx_res: Result<RetentionReport, rusqlite::Error> = (|| {
+                let mut report = EpisodicLedger::prune_append_only_tables(&conn, max_rows_per_table)?;
+                if let Some(eid) = entity_id.map(str::trim).filter(|s| !s.is_empty()) {
+                    report.stale_entities_deleted +=
+                        SemanticEntityGraph::delete_entity_scoped(&conn, eid, project_id)?;
+                }
+                if let Some(days) = stale_entity_days {
+                    report.stale_entities_deleted +=
+                        SemanticEntityGraph::prune_stale_entities(&conn, project_id, days)?;
+                }
+                Ok(report)
+            })();
+            match tx_res {
+                Ok(mut report) => {
+                    conn.execute_batch("RELEASE SAVEPOINT chronofact_prune_maintenance;")?;
+                    report.wal_checkpointed =
+                        conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);").is_ok();
+                    Ok(report)
+                }
+                Err(e) => {
+                    let _ = conn.execute_batch(
+                        "ROLLBACK TO SAVEPOINT chronofact_prune_maintenance; \
+                         RELEASE SAVEPOINT chronofact_prune_maintenance;",
+                    );
+                    Err(e)
+                }
             }
-            if let Some(days) = stale_entity_days {
-                report.stale_entities_deleted +=
-                    SemanticEntityGraph::prune_stale_entities(&conn, project_id, days)?;
-            }
-            report.wal_checkpointed = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);").is_ok();
-            Ok(report)
         })
+    }
+}
+
+/// Executes a database operation with bounded exponential backoff on transient SQLite busy / lock
+/// errors on top of SQLite's native 5,000 ms `busy_timeout`.
+pub fn with_busy_retry<T, F>(mut op: F) -> Result<T, rusqlite::Error>
+where
+    F: FnMut() -> Result<T, rusqlite::Error>,
+{
+    const MAX_RETRIES: usize = 6;
+    const BASE_BACKOFF_MS: u64 = 15;
+
+    let mut attempt = 0;
+    loop {
+        match op() {
+            Ok(val) => return Ok(val),
+            Err(e) => {
+                let is_busy = match &e {
+                    rusqlite::Error::SqliteFailure(ffi_err, _) => {
+                        ffi_err.code == rusqlite::ErrorCode::DatabaseBusy
+                            || ffi_err.code == rusqlite::ErrorCode::DatabaseLocked
+                    }
+                    _ => false,
+                };
+
+                if is_busy && attempt < MAX_RETRIES {
+                    attempt += 1;
+                    let backoff_ms = BASE_BACKOFF_MS * (1 << (attempt - 1));
+                    std::thread::sleep(Duration::from_millis(backoff_ms));
+                } else {
+                    return Err(e);
+                }
+            }
+        }
     }
 }
 
@@ -258,48 +334,20 @@ mod retention_tests {
         assert_eq!(report.cost_events_deleted, 20);
         assert_eq!(report.stale_entities_deleted, 1);
 
+        // Cumulative cost totals must NEVER roll back when cost_events is pruned to 50 rows!
+        let (tot_queries, tot_pruned, tot_tokens, tot_usd) = engine.get_cost_totals().unwrap();
+        assert_eq!(tot_queries, 70);
+        assert_eq!(tot_pruned, 140);
+        assert_eq!(tot_tokens, 7_000);
+        assert!((tot_usd - 0.70).abs() < 1e-6);
+
+        // Zero or negative stale_entity_days must be rejected
+        assert!(engine.prune_maintenance(50, Some("demo"), None, Some(0)).is_err());
+        assert!(engine.prune_maintenance(50, Some("demo"), None, Some(-5)).is_err());
+
         let graph = engine.get_project_graph("demo").unwrap();
         assert_eq!(graph.entities.len(), 1);
         assert_eq!(graph.entities[0].id, "demo:fresh_fact");
-    }
-}
-
-/// Executes a database operation with exponential backoff on SQLite busy / lock errors,
-/// ensuring resilient concurrency during burst multi-tenant writes.
-pub fn with_busy_retry<T, F>(mut op: F) -> Result<T, rusqlite::Error>
-where
-    F: FnMut() -> Result<T, rusqlite::Error>,
-{
-    const MAX_RETRIES: usize = 6;
-    const BASE_BACKOFF_MS: u64 = 20;
-
-    let mut attempt = 0;
-    let wait_cell = (Mutex::new(()), Condvar::new());
-    loop {
-        match op() {
-            Ok(val) => return Ok(val),
-            Err(e) => {
-                let is_busy = match &e {
-                    rusqlite::Error::SqliteFailure(ffi_err, _) => {
-                        ffi_err.code == rusqlite::ErrorCode::DatabaseBusy
-                            || ffi_err.code == rusqlite::ErrorCode::DatabaseLocked
-                    }
-                    _ => false,
-                };
-
-                if is_busy && attempt < MAX_RETRIES {
-                    attempt += 1;
-                    let backoff_ms = BASE_BACKOFF_MS * (1 << (attempt - 1));
-                    if let Ok(guard) = wait_cell.0.lock() {
-                        let _ = wait_cell
-                            .1
-                            .wait_timeout(guard, std::time::Duration::from_millis(backoff_ms));
-                    }
-                } else {
-                    return Err(e);
-                }
-            }
-        }
     }
 }
 

@@ -46,7 +46,8 @@ if (Test-Path $targetBin) {
 # Determine which binary to execute
 $exeToRun = if (Test-Path $targetBin) { $targetBin } elseif (Test-Path $binPath) { $binPath } else { "chronofact.exe" }
 
-# Start Rust Backend on 3030 if not already running
+# Start Rust Backend on 3030 if not already running (explicitly enable :5173 Vite dev Origin for local Cockpit launcher)
+$env:CHRONOFACT_ALLOW_VITE_DEV = "1"
 $port3030 = Get-NetTCPConnection -LocalPort 3030 -State Listen -ErrorAction SilentlyContinue
 if (-not $port3030) {
     if (-not $Quiet) { Write-Host "`n[1/2] Launching Rust Epistemic Engine on http://127.0.0.1:3030 ..." -ForegroundColor Green }

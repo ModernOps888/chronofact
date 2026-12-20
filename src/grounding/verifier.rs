@@ -338,7 +338,7 @@ impl FactVerifier {
         // Evaluate per comma/semicolon clause so compound sentences ("Astra 6 is OpenAI, Claude Opus 5.5 is Anthropic") do not false-positive.
         // Guards against Argon2id / DataStax Astra DB identifier false positives.
         let misattributed_in_clause = statement_lower
-            .split(|c| c == ',' || c == ';')
+            .split([',', ';'])
             .any(|clause| {
                 let is_datastax_astra = clause.contains("datastax")
                     || clause.contains("astra db")
@@ -771,11 +771,11 @@ impl FactVerifier {
             // Clause-scoped analysis: a negation / antonym only counts against the claim when it
             // sits in a clause that is actually about the claim ("X is compatible with Y, although
             // some native addons are incompatible" must not contradict "X is compatible with Y").
-            let src_clauses = split_clauses(&source_lower);
+            let src_clauses = split_clauses(source_lower);
 
             // Concessive / temporary qualification only creates ambiguity when it is in scope of the claim.
             let concessive_applies =
-                claim_has_concessive || concessive_in_scope(&source_lower, &claim_norm);
+                claim_has_concessive || concessive_in_scope(source_lower, &claim_norm);
             if concessive_applies {
                 concessive_source_found = true;
             }
@@ -856,7 +856,7 @@ impl FactVerifier {
                 && !claim_non_numeric_norm.is_empty()
                 && claim_nums
                     .iter()
-                    .all(|n| !has_word_phrase(&source_lower, n) && !src_words.contains(n))
+                    .all(|n| !has_word_phrase(source_lower, n) && !src_words.contains(n))
             {
                 for cl in &src_clauses {
                     let (m_ctx, r_ctx) = clause_overlap(&claim_non_numeric_norm, cl);
@@ -928,7 +928,7 @@ impl FactVerifier {
 fn evaluate_swe_domain_invariant(s: &str) -> Option<(VerificationStatus, f32, String)> {
     // 1. Standard IANA Service Default Ports (evaluated per comma/semicolon clause so compound sentences don't cross-contaminate numbers)
     let mut entailed_port_msg: Option<String> = None;
-    for clause in s.split(|c| c == ',' || c == ';') {
+    for clause in s.split([',', ';']) {
         if clause.contains("postgres") {
             let nums = extract_numeric_tokens(clause);
             if (clause.contains("port") || clause.contains("listens on") || clause.contains("uses ")) && !nums.is_empty() {
@@ -1211,11 +1211,11 @@ fn has_word_phrase(text: &str, phrase: &str) -> bool {
         let before_ok = text[..start]
             .chars()
             .next_back()
-            .map_or(true, |c| !c.is_alphanumeric());
+            .is_none_or(|c| !c.is_alphanumeric());
         let after_ok = text[end..]
             .chars()
             .next()
-            .map_or(true, |c| !c.is_alphanumeric());
+            .is_none_or(|c| !c.is_alphanumeric());
         if before_ok && after_ok {
             return true;
         }
@@ -1250,10 +1250,9 @@ fn extract_numeric_tokens(text: &str) -> Vec<String> {
         }
         if tok.chars().all(|c| c.is_ascii_digit() || c == '.')
             && tok.chars().any(|c| c.is_ascii_digit())
+            && !nums.contains(&tok)
         {
-            if !nums.contains(&tok) {
-                nums.push(tok);
-            }
+            nums.push(tok);
         }
     }
     nums
@@ -1323,7 +1322,7 @@ fn split_sentences(text: &str) -> Vec<String> {
     for (i, &c) in chars.iter().enumerate() {
         let boundary = match c {
             '!' | '?' | ';' | '\n' => true,
-            '.' => chars.get(i + 1).map_or(true, |n| n.is_whitespace()),
+            '.' => chars.get(i + 1).is_none_or(|n| n.is_whitespace()),
             _ => false,
         };
         if boundary {

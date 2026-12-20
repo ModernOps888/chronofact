@@ -91,14 +91,15 @@ pub fn list_tools() -> Value {
             },
             {
                 "name": "chronofact_memory_prune",
-                "description": "Runs bounded SQLite retention pruning (caps append-only telemetry tables, checkpoints/truncates WAL, and optionally deletes a specific or stale L3 entity to prevent memory bloat or poisoning).",
+                "description": "Runs transactional SQLite retention pruning (caps append-only telemetry tables with cumulative cost rollup preservation, checkpoints/truncates WAL, and optionally deletes a specific or stale L3 entity). Requires explicit project_id unless confirm_all_projects is true.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
                         "max_rows_per_table": { "type": "integer", "description": "Max newest rows to retain per telemetry table (default: 2000, range 50..50000)" },
-                        "project_id": { "type": "string", "description": "Optional project_id scope when pruning stale entities" },
+                        "project_id": { "type": "string", "description": "Project ID scope (required unless confirm_all_projects is true)" },
+                        "confirm_all_projects": { "type": "boolean", "description": "Explicit authorization to prune across all projects when project_id is omitted" },
                         "entity_id": { "type": "string", "description": "Optional exact L3 entity_id to delete (removes wrong or superseded architectural memory)" },
-                        "stale_entity_days": { "type": "integer", "description": "Optional age threshold in days to prune stale L3 entities (e.g. 180)" }
+                        "stale_entity_days": { "type": "integer", "description": "Optional positive age threshold in days (> 0) to prune stale L3 entities (e.g. 180)" }
                     },
                     "required": []
                 }
@@ -150,7 +151,7 @@ pub fn list_tools() -> Value {
             },
             {
                 "name": "gateway_call_tool",
-                "description": "Executes an upstream MCP tool with security sanitization, FNV-1a read-only caching, and claim verification.",
+                "description": "Executes an upstream MCP tool with security sanitization, SHA-256 read-only caching, and claim verification.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -211,11 +212,11 @@ pub fn list_tools() -> Value {
             },
             {
                 "name": "chronofact_horizon_sync",
-                "description": "Refreshes the live model horizon registry from an SSRF-validated native model_horizon.json feed or public OpenRouter /api/v1/models catalog, preserving curated EOL policies and persisting atomically to ~/.chronofact/model_horizon_cache.json.",
+                "description": "Refreshes the live model horizon registry from the operator-configured HTTPS endpoint (CHRONOFACT_HORIZON_URL or https://openrouter.ai/api/v1/models), preserving curated EOL and Active policies and persisting live-synced entries atomically to ~/.chronofact/model_horizon_cache.json.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
-                        "url": { "type": "string", "description": "Optional HTTPS feed URL (defaults to CHRONOFACT_HORIZON_URL or https://openrouter.ai/api/v1/models)" }
+                        "url": { "type": "string", "description": "Optional HTTPS feed URL; over MCP must match operator-configured CHRONOFACT_HORIZON_URL or https://openrouter.ai/api/v1/models (arbitrary URLs are rejected; use local CLI 'chronofact horizon-sync --url' for custom HTTPS feeds)" }
                     }
                 }
             }

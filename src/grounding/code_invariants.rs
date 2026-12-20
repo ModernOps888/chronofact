@@ -261,7 +261,7 @@ impl CodeInvariantChecker {
         let is_frontend_path = !is_explicit_dal_header
             && (file_path
                 .to_lowercase()
-                .split(|c| c == '/' || c == '\\')
+                .split(['/', '\\'])
                 .any(|seg| {
                     matches!(
                         seg,
@@ -283,7 +283,31 @@ impl CodeInvariantChecker {
         let file_lower = file_path.to_lowercase();
         let is_rust_file = file_lower.ends_with(".rs");
         let is_sql_file = file_lower.ends_with(".sql");
+        let is_formal_proof_ext = file_lower.ends_with(".lean")
+            || file_lower.ends_with(".lean4")
+            || file_lower.ends_with(".v");
+        let is_lean_or_proof_hint = is_formal_proof_ext
+            || content.contains("theorem ")
+            || content.contains("lemma ")
+            || content.contains(":= by")
+            || content.contains("Admitted.");
+        let is_dash_comment_lang = is_sql_file
+            || is_lean_or_proof_hint
+            || file_lower.ends_with(".lua")
+            || file_lower.ends_with(".hs")
+            || file_lower.ends_with(".ada");
+        let is_python_context = file_lower.ends_with(".py")
+            || file_lower.ends_with(".pyi")
+            || file_lower.ends_with(".pyw")
+            || file_lower.ends_with(".python")
+            || ((file_lower == "unknown" || file_lower.ends_with(".txt"))
+                && (content.contains("def ")
+                    || content.contains("async def ")
+                    || content.contains("import "))
+                && !content.contains("fn ")
+                && !content.contains("function "));
         let is_hash_comment_lang = file_lower.ends_with(".py")
+            || file_lower.ends_with(".pyi")
             || file_lower.ends_with(".sh")
             || file_lower.ends_with(".bash")
             || file_lower.ends_with(".ps1")
@@ -294,11 +318,11 @@ impl CodeInvariantChecker {
             || file_lower.contains(".env");
 
         // Pass 1: Build comment-stripped logical code lines while preserving string literals and
-        // tracking multi-line /* ... */, /- ... -/, and Python """ ... """ docstrings.
+        // tracking multi-line /* ... */, Lean /- ... -/, and Python """ ... """ docstrings.
         let mut code_lines: Vec<String> = Vec::with_capacity(lines.len());
         let mut in_block_comment = false;
         let mut in_lean_block_comment = false;
-        let mut in_py_docstring = false;
+        let mut in_py_docstring: Option<&'static str> = None;
 
         for raw_line in &lines {
             let trimmed = raw_line.trim();
@@ -310,20 +334,39 @@ impl CodeInvariantChecker {
                         code_lines.push(String::new());
                         continue;
                     }
-                    code_lines.push(strip_inline_comments(after, is_rust_file, is_sql_file, is_hash_comment_lang));
+                    let (cleaned, opened_block) = strip_inline_comments(
+                        after,
+                        is_rust_file,
+                        is_dash_comment_lang,
+                        is_hash_comment_lang,
+                    );
+                    if opened_block {
+                        in_block_comment = true;
+                    }
+                    code_lines.push(cleaned);
                     continue;
                 }
+                // Inside block comment: lines (including leading `*` doc lines) are ignored here only.
                 code_lines.push(String::new());
                 continue;
             }
-            if trimmed.starts_with("/*") {
-                if let Some(end_rel) = trimmed[2..].find("*/") {
-                    let after = trimmed[2 + end_rel + 2..].trim();
+            if let Some(rest) = trimmed.strip_prefix("/*") {
+                if let Some(end_rel) = rest.find("*/") {
+                    let after = rest[end_rel + 2..].trim();
                     if after.is_empty() {
                         code_lines.push(String::new());
                         continue;
                     }
-                    code_lines.push(strip_inline_comments(after, is_rust_file, is_sql_file, is_hash_comment_lang));
+                    let (cleaned, opened_block) = strip_inline_comments(
+                        after,
+                        is_rust_file,
+                        is_dash_comment_lang,
+                        is_hash_comment_lang,
+                    );
+                    if opened_block {
+                        in_block_comment = true;
+                    }
+                    code_lines.push(cleaned);
                     continue;
                 } else {
                     in_block_comment = true;
@@ -332,57 +375,137 @@ impl CodeInvariantChecker {
                 }
             }
 
-            if in_lean_block_comment {
-                if let Some(end_pos) = trimmed.find("-/") {
-                    in_lean_block_comment = false;
-                    let after = trimmed[end_pos + 2..].trim();
-                    if after.is_empty() {
-                        code_lines.push(String::new());
+            if is_lean_or_proof_hint {
+                if in_lean_block_comment {
+                    if let Some(end_pos) = trimmed.find("-/") {
+                        in_lean_block_comment = false;
+                        let after = trimmed[end_pos + 2..].trim();
+                        if after.is_empty() {
+                            code_lines.push(String::new());
+                            continue;
+                        }
+                        let (cleaned, _) = strip_inline_comments(
+                            after,
+                            is_rust_file,
+                            is_dash_comment_lang,
+                            is_hash_comment_lang,
+                        );
+                        code_lines.push(cleaned);
                         continue;
                     }
-                    code_lines.push(after.to_string());
-                    continue;
-                }
-                code_lines.push(String::new());
-                continue;
-            }
-            if trimmed.starts_with("/-") {
-                if let Some(end_rel) = trimmed[2..].find("-/") {
-                    let after = trimmed[2 + end_rel + 2..].trim();
-                    if after.is_empty() {
-                        code_lines.push(String::new());
-                        continue;
-                    }
-                    code_lines.push(after.to_string());
-                    continue;
-                } else {
-                    in_lean_block_comment = true;
                     code_lines.push(String::new());
                     continue;
+                }
+                if let Some(rest) = trimmed.strip_prefix("/-") {
+                    if let Some(end_rel) = rest.find("-/") {
+                        let after = rest[end_rel + 2..].trim();
+                        if after.is_empty() {
+                            code_lines.push(String::new());
+                            continue;
+                        }
+                        let (cleaned, _) = strip_inline_comments(
+                            after,
+                            is_rust_file,
+                            is_dash_comment_lang,
+                            is_hash_comment_lang,
+                        );
+                        code_lines.push(cleaned);
+                        continue;
+                    } else {
+                        in_lean_block_comment = true;
+                        code_lines.push(String::new());
+                        continue;
+                    }
                 }
             }
 
-            let triple_delim = if trimmed.contains("\"\"\"") {
-                Some("\"\"\"")
-            } else if trimmed.contains("'''") {
-                Some("'''")
-            } else {
-                None
-            };
-            if in_py_docstring {
-                if triple_delim.is_some() {
-                    in_py_docstring = false;
-                }
-                code_lines.push(String::new());
-                continue;
-            }
-            if let Some(delim) = triple_delim {
-                if trimmed.starts_with(delim) {
-                    let rest = &trimmed[delim.len()..];
-                    if !rest.contains(delim) {
-                        in_py_docstring = true;
+            if is_python_context {
+                if let Some(active_delim) = in_py_docstring {
+                    if let Some(end_pos) = trimmed.find(active_delim) {
+                        in_py_docstring = None;
+                        let mut after = trimmed[end_pos + active_delim.len()..]
+                            .trim()
+                            .trim_start_matches(';')
+                            .trim();
+                        // Strip any chained same-line triple-quoted literals before trailing code
+                        while let Some(d) = if after.starts_with("\"\"\"") {
+                            Some("\"\"\"")
+                        } else if after.starts_with("'''") {
+                            Some("'''")
+                        } else {
+                            None
+                        } {
+                            if let Some(r) = after.strip_prefix(d) {
+                                if let Some(c_pos) = r.find(d) {
+                                    after = r[c_pos + d.len()..].trim().trim_start_matches(';').trim();
+                                } else {
+                                    in_py_docstring = Some(d);
+                                    after = "";
+                                    break;
+                                }
+                            }
+                        }
+                        if after.is_empty() {
+                            code_lines.push(String::new());
+                        } else {
+                            let (cleaned, _) = strip_inline_comments(
+                                after,
+                                is_rust_file,
+                                is_dash_comment_lang,
+                                is_hash_comment_lang,
+                            );
+                            code_lines.push(cleaned);
+                        }
+                    } else {
+                        code_lines.push(String::new());
                     }
-                    code_lines.push(String::new());
+                    continue;
+                }
+
+                let opening_delim = if trimmed.starts_with("\"\"\"") {
+                    Some("\"\"\"")
+                } else if trimmed.starts_with("'''") {
+                    Some("'''")
+                } else {
+                    None
+                };
+                if let Some(first_delim) = opening_delim {
+                    let mut cursor = trimmed;
+                    let mut entered_multiline = false;
+                    while let Some(d) = if cursor.starts_with("\"\"\"") {
+                        Some("\"\"\"")
+                    } else if cursor.starts_with("'''") {
+                        Some("'''")
+                    } else {
+                        None
+                    } {
+                        let _ = first_delim;
+                        if let Some(rest) = cursor.strip_prefix(d) {
+                            if let Some(close_rel) = rest.find(d) {
+                                cursor = rest[close_rel + d.len()..]
+                                    .trim()
+                                    .trim_start_matches(';')
+                                    .trim();
+                            } else {
+                                in_py_docstring = Some(d);
+                                entered_multiline = true;
+                                break;
+                            }
+                        } else {
+                            break;
+                        }
+                    }
+                    if entered_multiline || cursor.is_empty() {
+                        code_lines.push(String::new());
+                    } else {
+                        let (cleaned, _) = strip_inline_comments(
+                            cursor,
+                            is_rust_file,
+                            is_dash_comment_lang,
+                            is_hash_comment_lang,
+                        );
+                        code_lines.push(cleaned);
+                    }
                     continue;
                 }
             }
@@ -401,28 +524,28 @@ impl CodeInvariantChecker {
             if trimmed.is_empty()
                 || trimmed.starts_with("//")
                 || is_hash_line_comment
-                || trimmed.starts_with("--")
-                || trimmed == "*"
-                || trimmed.starts_with("* ")
-                || trimmed.starts_with("*/")
+                || (is_dash_comment_lang && trimmed.starts_with("--"))
             {
                 code_lines.push(String::new());
                 continue;
             }
 
-            code_lines.push(strip_inline_comments(raw_line, is_rust_file, is_sql_file, is_hash_comment_lang));
+            let (cleaned, opened_block) = strip_inline_comments(
+                raw_line,
+                is_rust_file,
+                is_dash_comment_lang,
+                is_hash_comment_lang,
+            );
+            if opened_block {
+                in_block_comment = true;
+            }
+            code_lines.push(cleaned);
         }
 
         let stripped_code_all = code_lines.join("\n");
-        let stripped_lower = stripped_code_all.to_lowercase();
         let has_any_fn_decl = stripped_code_all.contains("fn ")
             || stripped_code_all.contains("function ")
             || stripped_code_all.contains("def ");
-        let has_ssrf_allowlist = stripped_lower.contains("allowed_hosts")
-            || stripped_lower.contains("allowlist")
-            || stripped_lower.contains("whitelist")
-            || stripped_lower.contains("validate_outbound_url")
-            || stripped_lower.contains("is_private_or_restricted_ip");
         let has_untrusted_url_param = stripped_code_all.contains("request.args[")
             || stripped_code_all.contains("request.args.get(")
             || stripped_code_all.contains("req.query.")
@@ -431,9 +554,7 @@ impl CodeInvariantChecker {
         let has_sql_table_allowlist = stripped_code_all.contains("TABLES = {")
             || stripped_code_all.contains("ALLOWED_TABLES")
             || stripped_code_all.contains("VALID_TABLES");
-        let is_formal_proof_context = file_lower.ends_with(".lean")
-            || file_lower.ends_with(".lean4")
-            || file_lower.ends_with(".v")
+        let is_formal_proof_context = is_formal_proof_ext
             || stripped_code_all.contains("theorem ")
             || stripped_code_all.contains("lemma ")
             || stripped_code_all.contains(":= by")
@@ -551,15 +672,42 @@ impl CodeInvariantChecker {
                     }
                 }
 
-                if rule.id == "INV-SEC-PATH-TRAVERSAL"
-                    && (stripped_lower.contains("canonicalize(")
-                        || stripped_lower.contains("validate_safe_path(")
-                        || stripped_lower.contains("realpath("))
-                {
-                    // Skip path traversal false positive when canonicalization guard is present (still check pickle/yaml)
-                    if !trimmed.contains("pickle") && !trimmed.contains("marshal") && !trimmed.contains("shelve") && !trimmed.contains("yaml.load") {
+                let win_start = idx.saturating_sub(12);
+                let win_end = (idx + 12).min(code_lines.len().saturating_sub(1));
+
+                if rule.id == "INV-SEC-PATH-TRAVERSAL" {
+                    let local_has_canon = code_lines[win_start..=win_end].iter().any(|cl| {
+                        let l = cl.to_lowercase();
+                        l.contains("canonicalize(")
+                            || l.contains("validate_safe_path(")
+                            || l.contains("realpath(")
+                            || l.contains("filepath.clean(")
+                    });
+                    // Scope canonicalization guard strictly to +/-12 lines around the sink (still check pickle/yaml)
+                    if local_has_canon
+                        && !trimmed.contains("pickle")
+                        && !trimmed.contains("marshal")
+                        && !trimmed.contains("shelve")
+                        && !trimmed.contains("yaml.load")
+                    {
                         continue;
                     }
+                }
+
+                let local_has_ssrf_allowlist = if rule.id == "INV-SEC-SSRF-UNCHECKED" {
+                    code_lines[win_start..=win_end].iter().any(|cl| {
+                        let l = cl.to_lowercase();
+                        l.contains("allowed_hosts")
+                            || l.contains("allowlist")
+                            || l.contains("whitelist")
+                            || l.contains("validate_outbound_url")
+                            || l.contains("is_private_or_restricted_ip")
+                    })
+                } else {
+                    false
+                };
+                if rule.id == "INV-SEC-SSRF-UNCHECKED" && local_has_ssrf_allowlist {
+                    continue;
                 }
 
                 let mut matched = regex.is_match(line);
@@ -598,7 +746,7 @@ impl CodeInvariantChecker {
                 if !matched
                     && rule.id == "INV-SEC-SSRF-UNCHECKED"
                     && has_untrusted_url_param
-                    && !has_ssrf_allowlist
+                    && !local_has_ssrf_allowlist
                 {
                     let passes_literal_url = trimmed.contains("fetch(\"http")
                         || trimmed.contains("fetch('http")
@@ -621,14 +769,12 @@ impl CodeInvariantChecker {
 
                 if !matched && rule.id == "INV-ERR-SILENT-FAIL" {
                     let next_trimmed = code_lines.get(idx + 1).map(|s| s.trim()).unwrap_or("");
-                    if trimmed.starts_with("except")
+                    if (trimmed.starts_with("except")
                         && trimmed.ends_with(':')
-                        && (next_trimmed == "pass" || next_trimmed == "...")
-                    {
-                        matched = true;
-                    } else if trimmed.contains("catch")
-                        && trimmed.ends_with('{')
-                        && next_trimmed == "}"
+                        && (next_trimmed == "pass" || next_trimmed == "..."))
+                        || (trimmed.contains("catch")
+                            && trimmed.ends_with('{')
+                            && next_trimmed == "}")
                     {
                         matched = true;
                     }
@@ -689,18 +835,20 @@ impl CodeInvariantChecker {
 }
 
 /// Strips inline `/* ... */` blocks and trailing `//` / `--` / `#` comments while preserving string literals.
+/// Returns `(cleaned_line, opened_unclosed_block_comment)`.
 fn strip_inline_comments(
     line: &str,
     is_rust_file: bool,
-    is_sql_file: bool,
+    is_dash_comment_lang: bool,
     is_hash_comment_lang: bool,
-) -> String {
+) -> (String, bool) {
     let bytes = line.as_bytes();
     let mut out = String::with_capacity(line.len());
     let mut i = 0usize;
     let mut in_double = false;
     let mut in_single = false;
     let mut in_backtick = false;
+    let mut opened_block_comment = false;
 
     while i < bytes.len() {
         let b = bytes[i];
@@ -760,13 +908,14 @@ fn strip_inline_comments(
                 i += 2 + end_rel + 2;
                 continue;
             } else {
+                opened_block_comment = true;
                 break;
             }
         }
         if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
             break;
         }
-        if is_sql_file && b == b'-' && i + 1 < bytes.len() && bytes[i + 1] == b'-' {
+        if is_dash_comment_lang && b == b'-' && i + 1 < bytes.len() && bytes[i + 1] == b'-' {
             break;
         }
         if is_hash_comment_lang && b == b'#' {
@@ -788,7 +937,7 @@ fn strip_inline_comments(
         i += ch.len_utf8();
     }
 
-    out
+    (out, opened_block_comment)
 }
 
 #[cfg(test)]

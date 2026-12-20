@@ -187,6 +187,25 @@ impl SemanticEntityGraph {
 
     /// Removes a specific entity by ID (and any incident graph edges) to clear wrong or superseded facts.
     pub fn delete_entity(conn: &Connection, entity_id: &str) -> Result<usize> {
+        Self::delete_entity_scoped(conn, entity_id, None)
+    }
+
+    /// Removes a specific entity by ID, optionally scoped to `project_id` so one project cannot delete another project's entity.
+    pub fn delete_entity_scoped(
+        conn: &Connection,
+        entity_id: &str,
+        project_id: Option<&str>,
+    ) -> Result<usize> {
+        if let Some(pid) = project_id {
+            let matches_proj: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM project_entities WHERE id = ?1 AND project_id = ?2;",
+                params![entity_id, pid],
+                |row| row.get(0),
+            )?;
+            if matches_proj == 0 {
+                return Ok(0);
+            }
+        }
         conn.execute(
             "DELETE FROM entity_relations WHERE source_id = ?1 OR target_id = ?1;",
             params![entity_id],
@@ -197,14 +216,26 @@ impl SemanticEntityGraph {
         )
     }
 
-    /// Prunes stale `project_entities` whose `updated_at` timestamp is older than `max_age_days`.
-    /// Also removes dangling graph edges so foreign-key invariants stay intact.
+    /// Prunes stale `project_entities` whose `updated_at` RFC3339 timestamp is older than `max_age_days` (`> 0`).
+    /// Parses timestamps with `chrono::DateTime::parse_from_rfc3339` (preventing timezone-offset string misordering)
+    /// and removes dangling graph edges so foreign-key invariants stay intact.
     pub fn prune_stale_entities(
         conn: &Connection,
         project_id: Option<&str>,
         max_age_days: i64,
     ) -> Result<usize> {
-        let cutoff = (chrono::Utc::now() - chrono::Duration::days(max_age_days.max(1))).to_rfc3339();
+        if max_age_days <= 0 {
+            return Err(rusqlite::Error::InvalidParameterName(
+                "stale_entity_days must be a positive integer (> 0)".to_string(),
+            ));
+        }
+        let cutoff_dt = chrono::Utc::now() - chrono::Duration::days(max_age_days);
+        let is_timestamp_stale = |ts: &str| -> bool {
+            chrono::DateTime::parse_from_rfc3339(ts)
+                .map(|dt| dt.with_timezone(&chrono::Utc) < cutoff_dt)
+                .unwrap_or(false)
+        };
+
         let mut stale_ids: Vec<String> = Vec::new();
         if let Some(pid) = project_id {
             let mut stmt = conn.prepare(
@@ -215,7 +246,7 @@ impl SemanticEntityGraph {
             })?;
             for r in rows {
                 let (id, ts) = r?;
-                if ts < cutoff {
+                if is_timestamp_stale(&ts) {
                     stale_ids.push(id);
                 }
             }
@@ -226,7 +257,7 @@ impl SemanticEntityGraph {
             })?;
             for r in rows {
                 let (id, ts) = r?;
-                if ts < cutoff {
+                if is_timestamp_stale(&ts) {
                     stale_ids.push(id);
                 }
             }

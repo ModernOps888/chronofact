@@ -1,11 +1,15 @@
 use super::extractor::{ContentExtractor, SourceChunk};
-use crate::security::{ContentSanitizer, SecurityValidator};
+use crate::security::{
+    read_response_bytes_bounded, ContentSanitizer, SafeSsrfDnsResolver, SecurityValidator,
+};
 use scraper::{Html, Selector};
 use std::env;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tracing::warn;
+
+const MAX_RESEARCH_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 
 pub struct SearchEngine {
     client: reqwest::Client,
@@ -65,9 +69,10 @@ impl SearchEngine {
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(10))
             .redirect(reqwest::redirect::Policy::none())
-            .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) ChronoFact/1.5.0")
+            .dns_resolver(Arc::new(SafeSsrfDnsResolver))
+            .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) ChronoFact/1.5.1")
             .build()
-            .unwrap_or_default();
+            .expect("Failed building SSRF-pinned SearchEngine HTTP client");
 
         Self {
             client,
@@ -139,7 +144,10 @@ impl SearchEngine {
             Ok(resp) if resp.status().is_success() && resp.status().as_u16() != 202 => resp,
             Ok(resp) => {
                 let status = resp.status().as_u16();
-                let body = resp.text().await.unwrap_or_default();
+                let body = read_response_bytes_bounded(resp, MAX_RESEARCH_RESPONSE_BYTES)
+                    .await
+                    .map(|b| String::from_utf8_lossy(&b).into_owned())
+                    .unwrap_or_default();
                 if is_block_response(status, &body) {
                     DDG_BLOCKED_UNTIL.store(unix_now() + DDG_BLOCK_SECS, Ordering::Relaxed);
                     warn!("DuckDuckGo anti-bot wall (HTTP {}); web scraper paused for {}s", status, DDG_BLOCK_SECS);
@@ -156,7 +164,14 @@ impl SearchEngine {
             }
         };
 
-        let html_text = response.text().await.unwrap_or_default();
+        let html_bytes = match read_response_bytes_bounded(response, MAX_RESEARCH_RESPONSE_BYTES).await {
+            Ok(b) => b,
+            Err(e) => {
+                warn!("DuckDuckGo response exceeded safety limit: {}", e);
+                return Ok(Vec::new());
+            }
+        };
+        let html_text = String::from_utf8_lossy(&html_bytes).into_owned();
         if is_block_response(200, &html_text) {
             DDG_BLOCKED_UNTIL.store(unix_now() + DDG_BLOCK_SECS, Ordering::Relaxed);
             warn!("DuckDuckGo served an anti-bot challenge; web scraper paused for {}s", DDG_BLOCK_SECS);
@@ -245,7 +260,8 @@ impl SearchEngine {
             .await
             .map_err(|e| e.to_string())?;
 
-        let data: serde_json::Value = resp.json().await.map_err(|e| e.to_string())?;
+        let bytes = read_response_bytes_bounded(resp, MAX_RESEARCH_RESPONSE_BYTES).await?;
+        let data: serde_json::Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
         let mut chunks = Vec::new();
 
         if let Some(results) = data.get("results").and_then(|r| r.as_array()) {

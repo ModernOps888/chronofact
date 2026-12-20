@@ -179,7 +179,7 @@ impl TemporalScanner {
             .replace(" while ", " | ")
             .replace(" whereas ", " | ");
 
-        for clause in clause_normalized.split(|c| c == ',' || c == ';' || c == '\n' || c == '|') {
+        for clause in clause_normalized.split([',', ';', '\n', '|']) {
             let c = clause.trim();
             if c.is_empty() {
                 continue;

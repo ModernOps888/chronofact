@@ -128,6 +128,19 @@ impl EpisodicLedger {
             [],
         )?;
 
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS cost_totals_rollup (
+                singleton_id INTEGER PRIMARY KEY CHECK (singleton_id = 1),
+                archived_queries INTEGER NOT NULL DEFAULT 0,
+                archived_pruned_tools INTEGER NOT NULL DEFAULT 0,
+                archived_tokens_saved INTEGER NOT NULL DEFAULT 0,
+                archived_cost_saved_usd REAL NOT NULL DEFAULT 0.0
+            );
+            INSERT OR IGNORE INTO cost_totals_rollup (
+                singleton_id, archived_queries, archived_pruned_tools, archived_tokens_saved, archived_cost_saved_usd
+            ) VALUES (1, 0, 0, 0, 0.0);",
+        )?;
+
         conn.execute(
             "CREATE TABLE IF NOT EXISTS epistemic_trajectories (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -308,7 +321,12 @@ impl EpisodicLedger {
 
     pub fn get_cost_totals(conn: &Connection) -> Result<(u64, u64, u64, f64)> {
         let mut stmt = conn.prepare(
-            "SELECT COUNT(*), COALESCE(SUM(pruned_tools), 0), COALESCE(SUM(tokens_saved), 0), COALESCE(SUM(cost_saved_usd), 0.0) FROM cost_events;"
+            "SELECT
+                COALESCE((SELECT archived_queries FROM cost_totals_rollup WHERE singleton_id = 1), 0) + COUNT(*),
+                COALESCE((SELECT archived_pruned_tools FROM cost_totals_rollup WHERE singleton_id = 1), 0) + COALESCE(SUM(pruned_tools), 0),
+                COALESCE((SELECT archived_tokens_saved FROM cost_totals_rollup WHERE singleton_id = 1), 0) + COALESCE(SUM(tokens_saved), 0),
+                COALESCE((SELECT archived_cost_saved_usd FROM cost_totals_rollup WHERE singleton_id = 1), 0.0) + COALESCE(SUM(cost_saved_usd), 0.0)
+             FROM cost_events;",
         )?;
         let mut rows = stmt.query([])?;
         if let Some(row) = rows.next()? {
@@ -316,7 +334,7 @@ impl EpisodicLedger {
             let pruned: i64 = row.get(1)?;
             let tokens: i64 = row.get(2)?;
             let cost: f64 = row.get(3)?;
-            Ok((count as u64, pruned as u64, tokens as u64, cost))
+            Ok((count.max(0) as u64, pruned.max(0) as u64, tokens.max(0) as u64, cost.max(0.0)))
         } else {
             Ok((0, 0, 0, 0.0))
         }
@@ -424,42 +442,77 @@ impl EpisodicLedger {
         Ok(list)
     }
 
-    /// Prunes append-only telemetry tables to retain at most `max_rows_per_table` newest rows each,
-    /// preventing unbounded SQLite disk growth over long-running agent workloads.
+    /// Prunes append-only telemetry tables transactionally to retain at most `max_rows_per_table`
+    /// newest rows each, rolling up pruned `cost_events` into `cost_totals_rollup` so historical
+    /// cost/token savings totals never roll back.
     pub fn prune_append_only_tables(
         conn: &Connection,
         max_rows_per_table: usize,
     ) -> Result<RetentionReport> {
         let cap = (max_rows_per_table.clamp(50, 50_000)) as i64;
-        let drift_events_deleted = conn.execute(
-            "DELETE FROM drift_events WHERE id NOT IN (SELECT id FROM drift_events ORDER BY id DESC LIMIT ?1);",
-            params![cap],
-        )?;
-        let cost_events_deleted = conn.execute(
-            "DELETE FROM cost_events WHERE id NOT IN (SELECT id FROM cost_events ORDER BY id DESC LIMIT ?1);",
-            params![cap],
-        )?;
-        let trajectories_deleted = conn.execute(
-            "DELETE FROM epistemic_trajectories WHERE id NOT IN (SELECT id FROM epistemic_trajectories ORDER BY id DESC LIMIT ?1);",
-            params![cap],
-        )?;
-        let training_pairs_deleted = conn.execute(
-            "DELETE FROM post_training_pairs WHERE id NOT IN (SELECT id FROM post_training_pairs ORDER BY id DESC LIMIT ?1);",
-            params![cap],
-        )?;
-        let session_events_deleted = conn.execute(
-            "DELETE FROM session_events WHERE id NOT IN (SELECT id FROM session_events ORDER BY id DESC LIMIT ?1);",
-            params![cap],
-        )?;
+        conn.execute_batch("SAVEPOINT chronofact_prune_tables;")?;
+        let res: Result<RetentionReport> = (|| {
+            let drift_events_deleted = conn.execute(
+                "DELETE FROM drift_events WHERE id NOT IN (SELECT id FROM drift_events ORDER BY id DESC LIMIT ?1);",
+                params![cap],
+            )?;
+            conn.execute(
+                "UPDATE cost_totals_rollup
+                 SET archived_queries = archived_queries + (
+                         SELECT COUNT(*) FROM cost_events WHERE id NOT IN (SELECT id FROM cost_events ORDER BY id DESC LIMIT ?1)
+                     ),
+                     archived_pruned_tools = archived_pruned_tools + COALESCE((
+                         SELECT SUM(pruned_tools) FROM cost_events WHERE id NOT IN (SELECT id FROM cost_events ORDER BY id DESC LIMIT ?1)
+                     ), 0),
+                     archived_tokens_saved = archived_tokens_saved + COALESCE((
+                         SELECT SUM(tokens_saved) FROM cost_events WHERE id NOT IN (SELECT id FROM cost_events ORDER BY id DESC LIMIT ?1)
+                     ), 0),
+                     archived_cost_saved_usd = archived_cost_saved_usd + COALESCE((
+                         SELECT SUM(cost_saved_usd) FROM cost_events WHERE id NOT IN (SELECT id FROM cost_events ORDER BY id DESC LIMIT ?1)
+                     ), 0.0)
+                 WHERE singleton_id = 1;",
+                params![cap],
+            )?;
+            let cost_events_deleted = conn.execute(
+                "DELETE FROM cost_events WHERE id NOT IN (SELECT id FROM cost_events ORDER BY id DESC LIMIT ?1);",
+                params![cap],
+            )?;
+            let trajectories_deleted = conn.execute(
+                "DELETE FROM epistemic_trajectories WHERE id NOT IN (SELECT id FROM epistemic_trajectories ORDER BY id DESC LIMIT ?1);",
+                params![cap],
+            )?;
+            let training_pairs_deleted = conn.execute(
+                "DELETE FROM post_training_pairs WHERE id NOT IN (SELECT id FROM post_training_pairs ORDER BY id DESC LIMIT ?1);",
+                params![cap],
+            )?;
+            let session_events_deleted = conn.execute(
+                "DELETE FROM session_events WHERE id NOT IN (SELECT id FROM session_events ORDER BY id DESC LIMIT ?1);",
+                params![cap],
+            )?;
 
-        Ok(RetentionReport {
-            drift_events_deleted,
-            cost_events_deleted,
-            trajectories_deleted,
-            training_pairs_deleted,
-            session_events_deleted,
-            stale_entities_deleted: 0,
-            wal_checkpointed: false,
-        })
+            Ok(RetentionReport {
+                drift_events_deleted,
+                cost_events_deleted,
+                trajectories_deleted,
+                training_pairs_deleted,
+                session_events_deleted,
+                stale_entities_deleted: 0,
+                wal_checkpointed: false,
+            })
+        })();
+
+        match res {
+            Ok(report) => {
+                conn.execute_batch("RELEASE SAVEPOINT chronofact_prune_tables;")?;
+                Ok(report)
+            }
+            Err(e) => {
+                let _ = conn.execute_batch(
+                    "ROLLBACK TO SAVEPOINT chronofact_prune_tables; \
+                     RELEASE SAVEPOINT chronofact_prune_tables;",
+                );
+                Err(e)
+            }
+        }
     }
 }

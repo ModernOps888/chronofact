@@ -204,18 +204,13 @@ impl CostTracker {
 }
 
 /// Execution mode governing whether prompt cache padding is applied.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SessionMode {
     /// Enforces 1,088-token cache floor (1,024 + 64-token BPE discrepancy safety margin) for multi-turn prompt caching.
+    #[default]
     InteractiveMultiTurn,
     /// Stateless one-shot or headless CI execution; skips artificial padding to minimize token consumption.
     StatelessSingleShot,
-}
-
-impl Default for SessionMode {
-    fn default() -> Self {
-        SessionMode::InteractiveMultiTurn
-    }
 }
 
 /// Minimum token threshold required by frontier providers (512-token Claude 5.5 cache floor for

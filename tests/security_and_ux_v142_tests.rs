@@ -277,7 +277,7 @@ async fn test_v142_mcp_non_hijack_and_sqlite_secret_redaction() {
 #[tokio::test]
 async fn test_v142_http_security_headers_cors_and_host_guard() {
     let tmp = tempdir().unwrap();
-    let memory = Arc::new(MemoryEngine::open(&tmp.path().join("http_v142.db")).unwrap());
+    let memory = Arc::new(MemoryEngine::open(tmp.path().join("http_v142.db")).unwrap());
     let state = Arc::new(AppState {
         model_registry: Arc::new(ModelRegistry::new()),
         temporal_scanner: Arc::new(TemporalScanner::new()),
@@ -301,17 +301,27 @@ async fn test_v142_http_security_headers_cors_and_host_guard() {
 
     let client = reqwest::Client::new();
 
-    // Valid loopback + security headers
+    // Valid loopback (:3030 default allowed Origin) + security headers + binary provenance
     let ok_resp = client
         .get(format!("http://127.0.0.1:{}/api/health", port))
-        .header("Origin", "http://localhost:5173")
+        .header("Origin", "http://localhost:3030")
         .send()
         .await
         .unwrap();
     assert_eq!(ok_resp.status().as_u16(), 200);
     assert_eq!(ok_resp.headers().get("x-content-type-options").unwrap(), "nosniff");
     assert_eq!(ok_resp.headers().get("x-frame-options").unwrap(), "DENY");
-    assert_eq!(ok_resp.headers().get("access-control-allow-origin").unwrap(), "http://localhost:5173");
+    assert_eq!(ok_resp.headers().get("access-control-allow-origin").unwrap(), "http://localhost:3030");
+
+    // Vite dev Origin (:5173) must NOT be permitted by default unless CHRONOFACT_ALLOW_VITE_DEV=1 or valid admin token is supplied
+    let vite_unauth = client
+        .get(format!("http://127.0.0.1:{}/api/models", port))
+        .header("Origin", "http://localhost:5173")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(vite_unauth.status().as_u16(), 403);
+    assert!(vite_unauth.headers().get("access-control-allow-origin").is_none());
 
     // Smuggled Origin with @evil.com must NOT receive CORS allow header
     let bad_origin = client

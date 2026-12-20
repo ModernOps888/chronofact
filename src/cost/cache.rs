@@ -52,6 +52,12 @@ impl ToolResponseCache {
     /// Computes a cache key incorporating filesystem metadata (mtime and size) when target arguments reference local files.
     /// This prevents stale cache hits on read_file/view_file when underlying files mutate on disk.
     pub fn compute_key_with_fs_metadata(tool_name: &str, arguments: &Value) -> String {
+        Self::compute_key_with_options(tool_name, arguments, true)
+    }
+
+    /// Computes a cache key with explicit control over whether local filesystem metadata probing is allowed.
+    /// Remote HTTP upstream tools MUST pass `allow_fs_probe = false` so remote tool arguments never probe local disk.
+    pub fn compute_key_with_options(tool_name: &str, arguments: &Value, allow_fs_probe: bool) -> String {
         let mut hasher = Sha256::new();
         hasher.update(tool_name.as_bytes());
         hasher.update(b":");
@@ -66,10 +72,10 @@ impl ToolResponseCache {
         hasher.update(arg_str.as_bytes());
 
         // Filesystem State Awareness:
-        // Only probe local disk metadata for upstream filesystem tools (never for pure compute
-        // `chronofact_*` tools where `file_path` is an audit label), and NEVER probe Windows UNC
-        // network paths (`\\...` / `//...`) or device namespaces (prevents SMB/NTLM hash exfil).
-        if !tool_name.starts_with("chronofact_") {
+        // Only probe local disk metadata for local stdio upstream filesystem tools (never for pure compute
+        // `chronofact_*` tools or remote HTTP upstream tools), and NEVER probe Windows UNC / NT `\??\`
+        // network or device namespaces (prevents SMB/NTLM hash exfil and device hang).
+        if allow_fs_probe && !tool_name.starts_with("chronofact_") {
             if let Some(val) = Self::extract_path(arguments) {
                 if crate::security::SecurityValidator::is_network_or_device_path(&val) {
                     hasher.update(b":unc_or_device_blocked=1");
@@ -191,7 +197,16 @@ impl ToolResponseCache {
     }
 
     pub fn get(&self, tool_name: &str, arguments: &Value) -> Option<Value> {
-        let key = Self::compute_key(tool_name, arguments);
+        self.get_with_fs_probe(tool_name, arguments, true)
+    }
+
+    pub fn get_with_fs_probe(
+        &self,
+        tool_name: &str,
+        arguments: &Value,
+        allow_fs_probe: bool,
+    ) -> Option<Value> {
+        let key = Self::compute_key_with_options(tool_name, arguments, allow_fs_probe);
 
         if let Ok(entries) = self.entries.read() {
             if let Some(entry) = entries.get(&key) {
@@ -208,8 +223,22 @@ impl ToolResponseCache {
     }
 
     pub fn put(&self, tool_name: &str, arguments: &Value, value: Value) {
-        let key = Self::compute_key(tool_name, arguments);
-        let associated_path = Self::extract_path(arguments);
+        self.put_with_fs_probe(tool_name, arguments, value, true);
+    }
+
+    pub fn put_with_fs_probe(
+        &self,
+        tool_name: &str,
+        arguments: &Value,
+        value: Value,
+        allow_fs_probe: bool,
+    ) {
+        let key = Self::compute_key_with_options(tool_name, arguments, allow_fs_probe);
+        let associated_path = if allow_fs_probe && !tool_name.starts_with("chronofact_") {
+            Self::extract_path(arguments)
+        } else {
+            None
+        };
         let associated_server = tool_name
             .split_once("__")
             .or_else(|| tool_name.split_once(':'))

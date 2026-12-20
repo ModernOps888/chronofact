@@ -1086,7 +1086,14 @@ async fn test_issue1_followup_mcp_resources_and_prompts_multiplexing() {
     };
     let res_read_resp = server.handle_request(res_read_req).await.unwrap();
     let contents = res_read_resp.result.unwrap()["contents"].as_array().unwrap().clone();
-    assert_eq!(contents[0]["text"], "{\"mode\":\"production\"}");
+    assert_eq!(contents[0]["uri"], "config://settings");
+    let res_text = contents[0]["text"].as_str().unwrap_or("");
+    assert!(
+        res_text.contains("<untrusted_external_evidence")
+            && res_text.contains("{\"mode\":\"production\"}"),
+        "resources/read must sanitize upstream text inside untrusted_external_evidence, got: {}",
+        res_text
+    );
 
     // 4. Verify prompts/list
     let prompt_list_req = JsonRpcRequest {

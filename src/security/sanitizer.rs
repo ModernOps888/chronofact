@@ -232,8 +232,18 @@ impl ContentSanitizer {
                     return serde_json::Value::Object(map);
                 }
 
+                // MCP PromptMessage / Resource single content object: keep binary image/audio `data` intact
+                let is_binary_media_obj = matches!(
+                    map.get("type").and_then(|t| t.as_str()),
+                    Some("image") | Some("audio")
+                );
+
                 for (k, v) in map.iter_mut() {
-                    if matches!(k.as_str(), "type" | "mimeType" | "isError" | "id" | "role") {
+                    if matches!(
+                        k.as_str(),
+                        "type" | "mimeType" | "isError" | "id" | "role" | "uri" | "blob"
+                    ) || (is_binary_media_obj && k == "data")
+                    {
                         continue;
                     }
                     let taken = std::mem::replace(v, serde_json::Value::Null);
@@ -302,6 +312,85 @@ impl ContentSanitizer {
     /// Returns the total number of compiled injection defense patterns
     pub fn patterns_count(&self) -> usize {
         self.injection_patterns.len()
+    }
+
+    /// Sanitizes L3 project memory fields (`entity_name` and `definition`) before SQLite persistence
+    /// so cross-session `<chronofact_project_truth_dossier>` blocks cannot be poisoned with XML boundary
+    /// escapes, Bidi overrides, special LLM control tokens, or prompt-injection overrides.
+    pub fn sanitize_memory_field(&self, raw: &str, single_line: bool) -> String {
+        static MEMORY_TAG_RULES: std::sync::OnceLock<Vec<(Regex, &'static str)>> =
+            std::sync::OnceLock::new();
+        let tag_rules = MEMORY_TAG_RULES.get_or_init(|| {
+            vec![
+                (Regex::new(r"(?i)</\s*system_grounding_untrusted\b[^>]*>").unwrap(), "[DEFANGED_SYSTEM_BOUNDARY_ESCAPE]"),
+                (Regex::new(r"(?i)<\s*system_grounding_untrusted\b").unwrap(), "[DEFANGED_SYSTEM_BOUNDARY_TAG"),
+                (Regex::new(r"(?i)</\s*untrusted_external_evidence\b[^>]*>").unwrap(), "[DEFANGED_BOUNDARY_ESCAPE]"),
+                (Regex::new(r"(?i)<\s*untrusted_external_evidence\b").unwrap(), "[DEFANGED_BOUNDARY_TAG"),
+                (Regex::new(r"(?i)</\s*chronofact_temporal_anchor\b[^>]*>").unwrap(), "[DEFANGED_ANCHOR_ESCAPE]"),
+                (Regex::new(r"(?i)<\s*chronofact_temporal_anchor\b").unwrap(), "[DEFANGED_ANCHOR_TAG"),
+                (Regex::new(r"(?i)</\s*chronofact_project_truth_dossier\b[^>]*>").unwrap(), "[DEFANGED_DOSSIER_ESCAPE]"),
+                (Regex::new(r"(?i)<\s*chronofact_project_truth_dossier\b").unwrap(), "[DEFANGED_DOSSIER_TAG"),
+                (Regex::new(r"(?i)<\s*script\b").unwrap(), "&lt;script"),
+                (Regex::new(r"(?i)</\s*script\s*>").unwrap(), "&lt;/script&gt;"),
+                (Regex::new(r"(?i)<\s*iframe\b").unwrap(), "&lt;iframe"),
+                (Regex::new(r"(?i)</\s*iframe\s*>").unwrap(), "&lt;/iframe&gt;"),
+                (Regex::new(r"(?i)javascript\s*:").unwrap(), "blocked_javascript:"),
+                (Regex::new(r"(?i)<\|(im_start|im_end|system|user|assistant|start_header_id|eot_id)\|?>").unwrap(), "[BLOCKED_SPECIAL_TOKEN]"),
+            ]
+        });
+
+        let mut cleaned = Self::strip_invisible_and_bidi(raw);
+        for (re, repl) in tag_rules {
+            cleaned = re.replace_all(&cleaned, *repl).into_owned();
+        }
+
+        let mut spans: Vec<(usize, usize)> = Vec::new();
+        for pat in &self.injection_patterns {
+            for mat in pat.find_iter(&cleaned) {
+                spans.push((mat.start(), mat.end()));
+            }
+        }
+        if !spans.is_empty() {
+            spans.sort_unstable();
+            let mut merged: Vec<(usize, usize)> = Vec::new();
+            for (s, e) in spans {
+                if let Some(last) = merged.last_mut() {
+                    if s <= last.1 {
+                        last.1 = last.1.max(e);
+                        continue;
+                    }
+                }
+                merged.push((s, e));
+            }
+            let mut out = String::with_capacity(cleaned.len());
+            let mut cursor = 0usize;
+            for (idx, (s, e)) in merged.into_iter().enumerate() {
+                if s > cursor {
+                    out.push_str(&cleaned[cursor..s]);
+                }
+                out.push_str(&format!("[DEFANGED_PROMPT_INJECTION: rule_{}]", idx + 1));
+                cursor = e;
+            }
+            if cursor < cleaned.len() {
+                out.push_str(&cleaned[cursor..]);
+            }
+            cleaned = out;
+        }
+
+        let redacted = redact_secrets(&cleaned);
+        let filtered: String = redacted
+            .chars()
+            .map(|c| {
+                if (single_line && c.is_control())
+                    || (c.is_control() && c != '\n' && c != '\t')
+                {
+                    ' '
+                } else {
+                    c
+                }
+            })
+            .collect();
+        filtered.trim().to_string()
     }
 }
 

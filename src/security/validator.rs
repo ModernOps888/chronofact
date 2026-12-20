@@ -1,4 +1,5 @@
-use std::net::{IpAddr, ToSocketAddrs};
+use reqwest::dns::{Addrs, Name, Resolve, Resolving};
+use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use url::Url;
 
@@ -155,6 +156,24 @@ impl SecurityValidator {
         }
     }
 
+    /// Like `is_private_or_restricted_ip`, except loopback (`127.0.0.0/8`, `::1`, `::ffff:127.0.0.0/8`)
+    /// is permitted strictly for static `servers.json` local upstreams while cloud metadata and RFC 1918 LAN remain blocked.
+    pub fn is_restricted_non_loopback_ip(ip: IpAddr) -> bool {
+        match ip {
+            IpAddr::V4(v4) if v4.is_loopback() => false,
+            IpAddr::V6(v6) if v6.is_loopback() => false,
+            IpAddr::V6(v6) => {
+                if let Some(v4) = v6.to_ipv4_mapped() {
+                    if v4.is_loopback() {
+                        return false;
+                    }
+                }
+                Self::is_private_or_restricted_ip(IpAddr::V6(v6))
+            }
+            other => Self::is_private_or_restricted_ip(other),
+        }
+    }
+
     /// Enforces that a filesystem path stays safely inside a root workspace directory
     pub fn validate_safe_path(root: &Path, target: &Path) -> Result<PathBuf, SecurityError> {
         if let Some(s) = target.to_str() {
@@ -278,17 +297,19 @@ impl SecurityValidator {
         Ok(canonical_candidate)
     }
 
-    /// Returns true if a path targets a Windows UNC network share, device namespace, reserved DOS device name, or contains NUL bytes.
+    /// Returns true if a path targets a Windows UNC network share, NT `\??\` device namespace, reserved DOS device name, or contains NUL bytes.
     pub fn is_network_or_device_path(raw: &str) -> bool {
         let trimmed = raw.trim();
         if trimmed.contains('\0')
             || trimmed.starts_with("\\\\")
             || trimmed.starts_with("//")
+            || trimmed.starts_with(r"\??\")
+            || trimmed.starts_with("/??/")
         {
             return true;
         }
         let tail = trimmed
-            .rsplit(|c| c == '/' || c == '\\')
+            .rsplit(['/', '\\'])
             .find(|seg| !seg.is_empty())
             .unwrap_or("");
         let stem = tail.split('.').next().unwrap_or("").to_ascii_uppercase();
@@ -318,4 +339,137 @@ impl SecurityValidator {
                 | "LPT9"
         )
     }
+}
+
+/// Connection-time DNS resolver that pins resolved IPs against `SecurityValidator::is_private_or_restricted_ip`,
+/// eliminating DNS-rebinding TOCTOU between pre-flight URL validation and socket connection.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SafeSsrfDnsResolver;
+
+impl Resolve for SafeSsrfDnsResolver {
+    fn resolve(&self, name: Name) -> Resolving {
+        let host = name.as_str().trim_end_matches('.').to_string();
+        Box::pin(async move {
+            let lower = host.to_ascii_lowercase();
+            if lower == "localhost"
+                || lower.ends_with(".localhost")
+                || lower.ends_with(".local")
+                || lower.ends_with(".internal")
+                || lower == "metadata.goog"
+            {
+                return Err(Box::new(SecurityError::SsrfBlocked(host))
+                    as Box<dyn std::error::Error + Send + Sync>);
+            }
+
+            let addrs: Vec<SocketAddr> = tokio::task::spawn_blocking({
+                let host_lookup = host.clone();
+                move || (host_lookup.as_str(), 0u16).to_socket_addrs().map(|it| it.collect())
+            })
+            .await
+            .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send + Sync>)?
+            .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send + Sync>)?;
+
+            if addrs.is_empty() {
+                return Err(Box::new(SecurityError::InvalidUrl(
+                    "DNS resolution returned no addresses".to_string(),
+                )) as Box<dyn std::error::Error + Send + Sync>);
+            }
+
+            for addr in &addrs {
+                if SecurityValidator::is_private_or_restricted_ip(addr.ip()) {
+                    return Err(Box::new(SecurityError::SsrfBlocked(format!(
+                        "{}: {}",
+                        host,
+                        addr.ip()
+                    ))) as Box<dyn std::error::Error + Send + Sync>);
+                }
+            }
+
+            let iter: Addrs = Box::new(addrs.into_iter());
+            Ok(iter)
+        })
+    }
+}
+
+/// Connection-time DNS resolver for static `servers.json` HTTP upstreams: permits loopback
+/// (`127.0.0.1` / `::1` / `localhost`) while blocking cloud metadata and RFC 1918 LAN IPs.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct StaticGatewayDnsResolver;
+
+impl Resolve for StaticGatewayDnsResolver {
+    fn resolve(&self, name: Name) -> Resolving {
+        let host = name.as_str().trim_end_matches('.').to_string();
+        Box::pin(async move {
+            let lower = host.to_ascii_lowercase();
+            if lower.ends_with(".local")
+                || lower.ends_with(".internal")
+                || lower == "metadata.goog"
+            {
+                return Err(Box::new(SecurityError::SsrfBlocked(host))
+                    as Box<dyn std::error::Error + Send + Sync>);
+            }
+
+            let addrs: Vec<SocketAddr> = tokio::task::spawn_blocking({
+                let host_lookup = host.clone();
+                move || (host_lookup.as_str(), 0u16).to_socket_addrs().map(|it| it.collect())
+            })
+            .await
+            .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send + Sync>)?
+            .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send + Sync>)?;
+
+            if addrs.is_empty() {
+                return Err(Box::new(SecurityError::InvalidUrl(
+                    "DNS resolution returned no addresses".to_string(),
+                )) as Box<dyn std::error::Error + Send + Sync>);
+            }
+
+            for addr in &addrs {
+                if SecurityValidator::is_restricted_non_loopback_ip(addr.ip()) {
+                    return Err(Box::new(SecurityError::SsrfBlocked(format!(
+                        "{}: {}",
+                        host,
+                        addr.ip()
+                    ))) as Box<dyn std::error::Error + Send + Sync>);
+                }
+            }
+
+            let iter: Addrs = Box::new(addrs.into_iter());
+            Ok(iter)
+        })
+    }
+}
+
+/// Streams an HTTP response body chunk-by-chunk up to `max_bytes`, aborting immediately if either
+/// `Content-Length` or cumulative chunked transfer bytes exceed `max_bytes` (prevents OOM DoS).
+pub async fn read_response_bytes_bounded(
+    mut resp: reqwest::Response,
+    max_bytes: usize,
+) -> Result<Vec<u8>, String> {
+    if let Some(cl) = resp.content_length() {
+        if cl > max_bytes as u64 {
+            return Err(format!(
+                "HTTP response Content-Length ({} bytes) exceeds {} byte limit",
+                cl, max_bytes
+            ));
+        }
+    }
+    let initial_cap = resp
+        .content_length()
+        .map(|cl| (cl as usize).min(max_bytes).min(64 * 1024))
+        .unwrap_or(8 * 1024);
+    let mut buf = Vec::with_capacity(initial_cap);
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|e| format!("Failed reading HTTP response chunk: {}", e))?
+    {
+        if buf.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(format!(
+                "HTTP response body exceeded {} byte streaming cap",
+                max_bytes
+            ));
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    Ok(buf)
 }

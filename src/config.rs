@@ -45,7 +45,9 @@ impl Config {
         }
     }
 
-    /// Cross-platform discovery for servers.json configuration
+    /// Cross-platform discovery for trusted `servers.json` configuration.
+    /// Security invariant (`CRITICAL-CF-02`): NEVER auto-loads `./servers.json` or `../servers.json`
+    /// from an untrusted current working directory (blocks arbitrary command execution when invoked in a cloned repo).
     pub fn discover_servers_path() -> Option<String> {
         if let Ok(path) = env::var("CHRONOFACT_SERVERS") {
             if !path.trim().is_empty() {
@@ -55,17 +57,33 @@ impl Config {
 
         let mut candidates = Vec::new();
 
-        // 0. If running inside `bin/` of a workspace, prefer parent workspace root
-        if PathBuf::from("../Cargo.toml").exists() {
-            candidates.push(PathBuf::from("../servers.json"));
+        // 1. User home config directories (XDG / ~/.config / ~/.chronofact / %APPDATA%)
+        if let Ok(xdg) = env::var("XDG_CONFIG_HOME") {
+            if !xdg.trim().is_empty() {
+                candidates.push(PathBuf::from(xdg).join("chronofact").join("servers.json"));
+            }
+        }
+        if let Ok(home) = env::var("HOME") {
+            if !home.trim().is_empty() {
+                candidates.push(PathBuf::from(&home).join(".config").join("chronofact").join("servers.json"));
+                candidates.push(PathBuf::from(&home).join(".chronofact").join("servers.json"));
+            }
+        }
+        if let Ok(appdata) = env::var("APPDATA") {
+            if !appdata.trim().is_empty() {
+                candidates.push(PathBuf::from(appdata).join("chronofact").join("servers.json"));
+            }
+        }
+        if let Ok(userprofile) = env::var("USERPROFILE") {
+            if !userprofile.trim().is_empty() {
+                candidates.push(PathBuf::from(userprofile).join(".chronofact").join("servers.json"));
+            }
         }
 
-        // 1. Current working directory
-        candidates.push(PathBuf::from("servers.json"));
-
-        // 1b. Binary directory parent if launched via `bin/chronofact`
+        // 2. ChronoFact's own binary installation directory (`<exe_dir>/servers.json` or `<install_root>/servers.json` when launched from `<install_root>/bin/chronofact`)
         if let Ok(exe_path) = env::current_exe() {
             if let Some(bin_dir) = exe_path.parent() {
+                candidates.push(bin_dir.join("servers.json"));
                 if bin_dir.file_name().and_then(|n| n.to_str()) == Some("bin") {
                     if let Some(root_dir) = bin_dir.parent() {
                         candidates.push(root_dir.join("servers.json"));
@@ -74,28 +92,8 @@ impl Config {
             }
         }
 
-        // 2. XDG_CONFIG_HOME / ~/.config on Unix/Linux/macOS
-        if let Ok(xdg) = env::var("XDG_CONFIG_HOME") {
-            candidates.push(PathBuf::from(xdg).join("chronofact").join("servers.json"));
-        }
-        if let Ok(home) = env::var("HOME") {
-            candidates.push(PathBuf::from(&home).join(".config").join("chronofact").join("servers.json"));
-            candidates.push(PathBuf::from(&home).join(".chronofact").join("servers.json"));
-        }
-
-        // 3. Windows roaming AppData / UserProfile
-        if let Ok(appdata) = env::var("APPDATA") {
-            candidates.push(PathBuf::from(appdata).join("chronofact").join("servers.json"));
-        }
-        if let Ok(userprofile) = env::var("USERPROFILE") {
-            candidates.push(PathBuf::from(userprofile).join(".chronofact").join("servers.json"));
-        }
-
-        // 4. Legacy Windows fallback
-        candidates.push(PathBuf::from("C:\\chronofact\\servers.json"));
-
         for candidate in candidates {
-            if candidate.exists() {
+            if candidate.is_file() {
                 return Some(candidate.to_string_lossy().to_string());
             }
         }

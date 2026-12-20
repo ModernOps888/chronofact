@@ -5,11 +5,15 @@
 //! itself, so nothing here is hand-curated beyond a few spelling aliases.
 
 use super::extractor::SourceChunk;
+use crate::security::{read_response_bytes_bounded, SafeSsrfDnsResolver};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::RwLock;
+
+const MAX_EOL_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 
 const LIST_TTL: Duration = Duration::from_secs(24 * 3600);
 const PRODUCT_TTL: Duration = Duration::from_secs(3600);
@@ -56,14 +60,16 @@ pub fn slug_candidates(lower: &str) -> Vec<String> {
             other => (other, false),
         };
         // "rust crate", "python package": the word qualifies a package, it is not asking about the language.
-        let qualifies_package = toks.get(i + 1).map_or(false, |n| {
+        let qualifies_package = toks.get(i + 1).is_some_and(|n| {
             matches!(*n, "crate" | "crates" | "package" | "packages" | "library" | "lib" | "module" | "modules")
         });
         if qualifies_package {
             continue;
         }
         // Very short slugs ("go") are ordinary words unless aliased or followed by a version number.
-        let next_is_version = toks.get(i + 1).map_or(false, |n| n.chars().next().map_or(false, |c| c.is_ascii_digit()));
+        let next_is_version = toks
+            .get(i + 1)
+            .is_some_and(|n| n.chars().next().is_some_and(|c| c.is_ascii_digit()));
         if slug.len() < 4 && !aliased && !next_is_version {
             continue;
         }
@@ -79,9 +85,10 @@ impl EolClient {
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(6))
             .redirect(reqwest::redirect::Policy::none())
-            .user_agent("ChronoFact/1.5.0 (https://github.com/ModernOps888/chronofact)")
+            .dns_resolver(Arc::new(SafeSsrfDnsResolver))
+            .user_agent("ChronoFact/1.5.1 (https://github.com/ModernOps888/chronofact)")
             .build()
-            .unwrap_or_default();
+            .expect("Failed building SSRF-pinned EolClient HTTP client");
         Self { client, list: RwLock::new(None), cache: RwLock::new(HashMap::new()) }
     }
 
@@ -95,7 +102,8 @@ impl EolClient {
         if !resp.status().is_success() {
             return None;
         }
-        let v: Value = resp.json().await.ok()?;
+        let bytes = read_response_bytes_bounded(resp, MAX_EOL_RESPONSE_BYTES).await.ok()?;
+        let v: Value = serde_json::from_slice(&bytes).ok()?;
         let set: HashSet<String> = v.as_array()?.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect();
         if set.is_empty() {
             return None;
@@ -133,7 +141,8 @@ impl EolClient {
         if !resp.status().is_success() {
             return None;
         }
-        let v: Value = resp.json().await.ok()?;
+        let bytes = read_response_bytes_bounded(resp, MAX_EOL_RESPONSE_BYTES).await.ok()?;
+        let v: Value = serde_json::from_slice(&bytes).ok()?;
         let content = format_cycles(slug, v.as_array()?)?;
         let chunk = SourceChunk {
             id: format!("EOL-{}", slug.to_uppercase()),

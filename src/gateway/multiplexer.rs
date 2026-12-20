@@ -10,6 +10,51 @@ use super::types::{
     ToolDefinition, UpstreamServerConfig, UpstreamServerStatus,
 };
 use crate::cost::ToolCandidate;
+use crate::security::{
+    read_response_bytes_bounded, SafeSsrfDnsResolver, StaticGatewayDnsResolver,
+};
+
+/// Maximum upstream HTTP MCP response payload size (16 MiB; prevents chunked OOM DoS).
+pub const MAX_UPSTREAM_HTTP_BYTES: usize = 16 * 1024 * 1024;
+
+/// Returns true if a custom HTTP header name is forbidden on upstream MCP requests
+/// (prevents request smuggling, Host spoofing, and MCP session fixation/hijacking).
+pub fn is_forbidden_upstream_header(name: &str) -> bool {
+    let trimmed = name.trim();
+    if trimmed.is_empty() || trimmed.bytes().any(|b| b <= 0x20 || b == 0x7f) {
+        return true;
+    }
+    matches!(
+        trimmed.to_ascii_lowercase().as_str(),
+        "host"
+            | "content-length"
+            | "transfer-encoding"
+            | "mcp-session-id"
+            | "connection"
+            | "te"
+            | "trailer"
+            | "upgrade"
+    )
+}
+
+/// Validates custom upstream HTTP headers against forbidden header names and CRLF injection.
+pub fn validate_custom_headers(headers: &HashMap<String, String>) -> Result<(), String> {
+    for (k, v) in headers {
+        if is_forbidden_upstream_header(k) {
+            return Err(format!(
+                "Forbidden custom upstream HTTP header '{}' rejected by gateway security policy",
+                k
+            ));
+        }
+        if v.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0) {
+            return Err(format!(
+                "Control characters / CRLF forbidden in custom upstream HTTP header '{}'",
+                k
+            ));
+        }
+    }
+    Ok(())
+}
 
 /// Represents an upstream MCP server and its discovered capabilities
 #[derive(Debug, Clone)]
@@ -51,152 +96,36 @@ impl ToolExecutionTarget {
                 bare_name,
                 arguments,
                 client,
-                session_id,
+                session_id: _,
                 http_sessions,
             } => {
-                let mut current_session = session_id;
-                let mut attempts = 0;
-
-                loop {
-                    attempts += 1;
-                    let req_body = serde_json::json!({
-                        "jsonrpc": "2.0",
-                        "id": 1,
-                        "method": "tools/call",
-                        "params": {
-                            "name": bare_name,
-                            "arguments": arguments,
-                        }
-                    });
-
-                    let req_timeout = Duration::from_secs(config.request_timeout_secs.unwrap_or(30));
-                    let mut builder = client
-                        .post(&url)
-                        .timeout(req_timeout)
-                        .header("Content-Type", "application/json")
-                        .header("Accept", "application/json, text/event-stream")
-                        .header("MCP-Protocol-Version", "2025-03-26");
-
-                    if let Some(ref sid) = current_session {
-                        builder = builder.header("Mcp-Session-Id", sid);
+                let req_body = serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "tools/call",
+                    "params": {
+                        "name": bare_name,
+                        "arguments": arguments,
                     }
-
-                    if let Some(ref headers) = config.headers {
-                        for (k, v) in headers {
-                            builder = builder.header(k, v);
-                        }
-                    }
-
-                    let resp = builder.json(&req_body).send().await?;
-                    let status = resp.status();
-
-                    // Session expiry recovery: on 404 with existing session ID, re-initialize and retry once
-                    if status == reqwest::StatusCode::NOT_FOUND && current_session.is_some() && attempts == 1 {
-                        warn!(
-                            "Upstream server '{}' returned 404 for session {:?}. Session expired, re-initializing...",
-                            server_name, current_session
-                        );
-
-                        if let Ok(mut sessions) = http_sessions.write() {
-                            sessions.remove(&server_name);
-                        }
-                        current_session = None;
-
-                        let init_req = serde_json::json!({
-                            "jsonrpc": "2.0",
-                            "id": 100,
-                            "method": "initialize",
-                            "params": {
-                                "protocolVersion": "2025-03-26",
-                                "capabilities": {},
-                                "clientInfo": {
-                                    "name": "chronofact-gateway",
-                                    "version": env!("CARGO_PKG_VERSION")
-                                }
-                            }
-                        });
-
-                        let hs_timeout = Duration::from_secs(config.handshake_timeout_secs.unwrap_or(15));
-                        let mut init_builder = client
-                            .post(&url)
-                            .timeout(hs_timeout)
-                            .header("Content-Type", "application/json")
-                            .header("Accept", "application/json, text/event-stream")
-                            .header("MCP-Protocol-Version", "2025-03-26");
-
-                        if let Some(ref headers) = config.headers {
-                            for (k, v) in headers {
-                                init_builder = init_builder.header(k, v);
-                            }
-                        }
-
-                        if let Ok(init_resp) = init_builder.json(&init_req).send().await {
-                            if init_resp.status().is_success() {
-                                if let Some(sess_val) = init_resp.headers().get("mcp-session-id") {
-                                    if let Ok(sess_str) = sess_val.to_str() {
-                                        let new_sid = sess_str.trim().to_string();
-                                        current_session = Some(new_sid.clone());
-                                        if let Ok(mut sessions) = http_sessions.write() {
-                                            sessions.insert(server_name.clone(), new_sid);
-                                        }
-                                    }
-                                }
-
-                                let notify_req = serde_json::json!({
-                                    "jsonrpc": "2.0",
-                                    "method": "notifications/initialized"
-                                });
-                                let mut notify_builder = client
-                                    .post(&url)
-                                    .header("Content-Type", "application/json")
-                                    .header("MCP-Protocol-Version", "2025-03-26");
-                                if let Some(ref sid) = current_session {
-                                    notify_builder = notify_builder.header("Mcp-Session-Id", sid);
-                                }
-                                if let Some(ref headers) = config.headers {
-                                    for (k, v) in headers {
-                                        notify_builder = notify_builder.header(k, v);
-                                    }
-                                }
-                                let _ = notify_builder.json(&notify_req).send().await;
-
-                                continue;
-                            }
-                        }
-                    }
-
-                    if let Some(sess_val) = resp.headers().get("mcp-session-id") {
-                        if let Ok(sess_str) = sess_val.to_str() {
-                            let new_sid = sess_str.trim().to_string();
-                            if let Ok(mut sessions) = http_sessions.write() {
-                                sessions.insert(server_name.clone(), new_sid);
-                            }
-                        }
-                    }
-
-                    let content_type = resp
-                        .headers()
-                        .get("content-type")
-                        .and_then(|v| v.to_str().ok())
-                        .map(|s| s.to_string());
-                    let body_text = resp.text().await?;
-
-                    if !status.is_success() {
-                        return Err(anyhow::anyhow!(
-                            "Upstream HTTP server returned status {}: {}",
-                            status,
-                            body_text
-                        ));
-                    }
-
-                    let body = GatewayMultiplexer::parse_mcp_response(content_type.as_deref(), &body_text)?;
-                    if let Some(res) = body.get("result") {
-                        return Ok(res.clone());
-                    } else if let Some(err) = body.get("error") {
-                        return Err(anyhow::anyhow!("Upstream error: {}", err));
-                    } else {
-                        return Err(anyhow::anyhow!("Invalid response from upstream HTTP server: {}", body));
-                    }
+                });
+                let body = execute_detached_mcp_http_request(
+                    &server_name,
+                    &url,
+                    &config,
+                    &req_body,
+                    &client,
+                    &http_sessions,
+                )
+                .await?;
+                if let Some(res) = body.get("result") {
+                    Ok(res.clone())
+                } else if let Some(err) = body.get("error") {
+                    Err(anyhow::anyhow!("Upstream error: {}", err))
+                } else {
+                    Err(anyhow::anyhow!(
+                        "Invalid response from upstream HTTP server: {}",
+                        body
+                    ))
                 }
             }
             ToolExecutionTarget::Stdio {
@@ -217,6 +146,290 @@ impl ToolExecutionTarget {
     }
 }
 
+#[derive(Clone)]
+pub enum ResourceReadTarget {
+    Http {
+        server_name: String,
+        url: String,
+        config: Box<UpstreamServerConfig>,
+        bare_uri: String,
+        client: reqwest::Client,
+        http_sessions: Arc<std::sync::RwLock<HashMap<String, String>>>,
+    },
+    Stdio {
+        conn: Arc<StdioConnection>,
+        bare_uri: String,
+    },
+}
+
+impl ResourceReadTarget {
+    pub async fn execute(self) -> anyhow::Result<serde_json::Value> {
+        match self {
+            ResourceReadTarget::Http {
+                server_name,
+                url,
+                config,
+                bare_uri,
+                client,
+                http_sessions,
+            } => {
+                let req = serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "resources/read",
+                    "params": { "uri": bare_uri }
+                });
+                let resp = execute_detached_mcp_http_request(
+                    &server_name,
+                    &url,
+                    &config,
+                    &req,
+                    &client,
+                    &http_sessions,
+                )
+                .await?;
+                resp.get("result")
+                    .cloned()
+                    .ok_or_else(|| anyhow::anyhow!("Resource read error: {:?}", resp.get("error")))
+            }
+            ResourceReadTarget::Stdio { conn, bare_uri } => {
+                conn.send_request("resources/read", serde_json::json!({ "uri": bare_uri }))
+                    .await
+            }
+        }
+    }
+}
+
+#[derive(Clone)]
+pub enum PromptGetTarget {
+    Http {
+        server_name: String,
+        url: String,
+        config: Box<UpstreamServerConfig>,
+        bare_name: String,
+        arguments: serde_json::Value,
+        client: reqwest::Client,
+        http_sessions: Arc<std::sync::RwLock<HashMap<String, String>>>,
+    },
+    Stdio {
+        conn: Arc<StdioConnection>,
+        bare_name: String,
+        arguments: serde_json::Value,
+    },
+}
+
+impl PromptGetTarget {
+    pub async fn execute(self) -> anyhow::Result<serde_json::Value> {
+        match self {
+            PromptGetTarget::Http {
+                server_name,
+                url,
+                config,
+                bare_name,
+                arguments,
+                client,
+                http_sessions,
+            } => {
+                let req = serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "prompts/get",
+                    "params": {
+                        "name": bare_name,
+                        "arguments": arguments
+                    }
+                });
+                let resp = execute_detached_mcp_http_request(
+                    &server_name,
+                    &url,
+                    &config,
+                    &req,
+                    &client,
+                    &http_sessions,
+                )
+                .await?;
+                resp.get("result")
+                    .cloned()
+                    .ok_or_else(|| anyhow::anyhow!("Prompt get error: {:?}", resp.get("error")))
+            }
+            PromptGetTarget::Stdio {
+                conn,
+                bare_name,
+                arguments,
+            } => {
+                conn.send_request(
+                    "prompts/get",
+                    serde_json::json!({
+                        "name": bare_name,
+                        "arguments": arguments
+                    }),
+                )
+                .await
+            }
+        }
+    }
+}
+
+async fn execute_detached_mcp_http_request(
+    server_name: &str,
+    url: &str,
+    config: &UpstreamServerConfig,
+    payload: &serde_json::Value,
+    client: &reqwest::Client,
+    http_sessions: &Arc<std::sync::RwLock<HashMap<String, String>>>,
+) -> anyhow::Result<serde_json::Value> {
+    if let Some(ref headers) = config.headers {
+        validate_custom_headers(headers).map_err(|e| anyhow::anyhow!(e))?;
+    }
+
+    let mut current_session = http_sessions
+        .read()
+        .ok()
+        .and_then(|s| s.get(server_name).cloned());
+    let mut attempts = 0;
+
+    let method = payload.get("method").and_then(|m| m.as_str()).unwrap_or("");
+    let req_timeout = if method == "initialize" {
+        Duration::from_secs(config.handshake_timeout_secs.unwrap_or(15))
+    } else {
+        Duration::from_secs(config.request_timeout_secs.unwrap_or(30))
+    };
+
+    loop {
+        attempts += 1;
+        let mut builder = client
+            .post(url)
+            .timeout(req_timeout)
+            .header("Content-Type", "application/json")
+            .header("Accept", "application/json, text/event-stream")
+            .header("MCP-Protocol-Version", "2025-03-26");
+
+        if let Some(ref session_id) = current_session {
+            builder = builder.header("Mcp-Session-Id", session_id);
+        }
+
+        if let Some(ref headers) = config.headers {
+            for (k, v) in headers {
+                if !is_forbidden_upstream_header(k) {
+                    builder = builder.header(k, v);
+                }
+            }
+        }
+
+        let resp = builder.json(payload).send().await?;
+        let status = resp.status();
+
+        // Session recovery on 404: if 404 and we had a session ID, clear and re-initialize once
+        if status == reqwest::StatusCode::NOT_FOUND
+            && current_session.is_some()
+            && attempts == 1
+            && method != "initialize"
+        {
+            warn!(
+                "Upstream server '{}' returned 404 for session {:?}. Session expired, re-initializing...",
+                server_name, current_session
+            );
+            if let Ok(mut sessions) = http_sessions.write() {
+                sessions.remove(server_name);
+            }
+            current_session = None;
+
+            let init_req = serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 100,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": "2025-03-26",
+                    "capabilities": {},
+                    "clientInfo": {
+                        "name": "chronofact-gateway",
+                        "version": env!("CARGO_PKG_VERSION")
+                    }
+                }
+            });
+
+            let hs_timeout = Duration::from_secs(config.handshake_timeout_secs.unwrap_or(15));
+            let mut init_builder = client
+                .post(url)
+                .timeout(hs_timeout)
+                .header("Content-Type", "application/json")
+                .header("Accept", "application/json, text/event-stream")
+                .header("MCP-Protocol-Version", "2025-03-26");
+            if let Some(ref headers) = config.headers {
+                for (k, v) in headers {
+                    if !is_forbidden_upstream_header(k) {
+                        init_builder = init_builder.header(k, v);
+                    }
+                }
+            }
+
+            if let Ok(init_resp) = init_builder.json(&init_req).send().await {
+                if init_resp.status().is_success() {
+                    if let Some(sess_val) = init_resp.headers().get("mcp-session-id") {
+                        if let Ok(sess_str) = sess_val.to_str() {
+                            let new_sid = sess_str.trim().to_string();
+                            current_session = Some(new_sid.clone());
+                            if let Ok(mut sessions) = http_sessions.write() {
+                                sessions.insert(server_name.to_string(), new_sid);
+                            }
+                        }
+                    }
+
+                    let notify_req = serde_json::json!({
+                        "jsonrpc": "2.0",
+                        "method": "notifications/initialized"
+                    });
+                    let mut notify_builder = client
+                        .post(url)
+                        .header("Content-Type", "application/json")
+                        .header("MCP-Protocol-Version", "2025-03-26");
+                    if let Some(ref sid) = current_session {
+                        notify_builder = notify_builder.header("Mcp-Session-Id", sid);
+                    }
+                    if let Some(ref headers) = config.headers {
+                        for (k, v) in headers {
+                            if !is_forbidden_upstream_header(k) {
+                                notify_builder = notify_builder.header(k, v);
+                            }
+                        }
+                    }
+                    let _ = notify_builder.json(&notify_req).send().await;
+
+                    continue;
+                }
+            }
+        }
+
+        if let Some(sess_val) = resp.headers().get("mcp-session-id") {
+            if let Ok(sess_str) = sess_val.to_str() {
+                if let Ok(mut sessions) = http_sessions.write() {
+                    sessions.insert(server_name.to_string(), sess_str.trim().to_string());
+                }
+            }
+        }
+
+        let content_type = resp
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .map(|s| s.to_string());
+        let body_bytes = read_response_bytes_bounded(resp, MAX_UPSTREAM_HTTP_BYTES)
+            .await
+            .map_err(|e| anyhow::anyhow!(e))?;
+        let body_text = String::from_utf8_lossy(&body_bytes).into_owned();
+
+        if !status.is_success() {
+            return Err(anyhow::anyhow!(
+                "Upstream HTTP server returned status {}: {}",
+                status,
+                body_text
+            ));
+        }
+
+        return GatewayMultiplexer::parse_mcp_response(content_type.as_deref(), &body_text);
+    }
+}
+
 /// The GatewayMultiplexer manages connections, indexing, and routing across multiple MCP servers
 pub struct GatewayMultiplexer {
     servers: HashMap<String, UpstreamServer>,
@@ -234,6 +447,8 @@ pub struct GatewayMultiplexer {
     all_prompts: Vec<RegisteredPrompt>,
     death_tx: DeathSender,
     http_client: reqwest::Client,
+    untrusted_http_client: reqwest::Client,
+    untrusted_dynamic_servers: std::collections::HashSet<String>,
     http_sessions: Arc<std::sync::RwLock<HashMap<String, String>>>,
 }
 
@@ -248,6 +463,14 @@ impl GatewayMultiplexer {
             .connect_timeout(Duration::from_secs(10))
             .pool_max_idle_per_host(64)
             .redirect(reqwest::redirect::Policy::none())
+            .dns_resolver(Arc::new(StaticGatewayDnsResolver))
+            .build()?;
+        let untrusted_http_client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(30))
+            .connect_timeout(Duration::from_secs(10))
+            .pool_max_idle_per_host(32)
+            .redirect(reqwest::redirect::Policy::none())
+            .dns_resolver(Arc::new(SafeSsrfDnsResolver))
             .build()?;
 
         let mut multiplexer = Self {
@@ -262,6 +485,8 @@ impl GatewayMultiplexer {
             all_prompts: Vec::new(),
             death_tx,
             http_client,
+            untrusted_http_client,
+            untrusted_dynamic_servers: std::collections::HashSet::new(),
             http_sessions: Arc::new(std::sync::RwLock::new(HashMap::new())),
         };
 
@@ -277,10 +502,33 @@ impl GatewayMultiplexer {
         Ok((locked, death_rx))
     }
 
+    fn client_for_server(&self, server_name: &str) -> &reqwest::Client {
+        if self.untrusted_dynamic_servers.contains(server_name) {
+            &self.untrusted_http_client
+        } else {
+            &self.http_client
+        }
+    }
+
+    pub fn is_http_server(&self, server_name: &str) -> bool {
+        self.servers
+            .get(server_name)
+            .is_some_and(|s| s.config.url.is_some())
+    }
+
     /// Register and connect to a single upstream server from trusted static config files
     pub async fn register_and_connect(&mut self, mut config: UpstreamServerConfig) {
         config.expand_env();
         let name = config.name.clone();
+        self.untrusted_dynamic_servers.remove(&name);
+
+        if let Some(ref hdrs) = config.headers {
+            if let Err(e) = validate_custom_headers(hdrs) {
+                warn!("Rejected upstream HTTP server '{}': {}", name, e);
+                self.commit_discovered_server(config, Vec::new(), Vec::new(), Vec::new(), false);
+                return;
+            }
+        }
 
         let (tools, resources, prompts, connected) = if let Some(ref url) = config.url {
             let parsed = url::Url::parse(url);
@@ -301,7 +549,7 @@ impl GatewayMultiplexer {
                 warn!("SSRF firewall blocked static HTTP server '{}': invalid scheme or restricted target {}", name, url);
                 (Vec::new(), Vec::new(), Vec::new(), false)
             } else {
-                self.discover_http(&config).await
+                self.discover_http_with_client(&config, &self.http_client).await
             }
         } else if config.command.is_some() {
             // Stdio transport
@@ -316,7 +564,8 @@ impl GatewayMultiplexer {
         self.commit_discovered_server(config, tools, resources, prompts, connected);
     }
 
-    /// Discovers an HTTP upstream server WITHOUT calling `expand_env()` (safe for HTTP API callers).
+    /// Discovers an HTTP upstream server WITHOUT calling `expand_env()` (safe for HTTP API callers)
+    /// and pinned strictly to `SafeSsrfDnsResolver` (blocking loopback and private network DNS rebinding).
     pub async fn discover_http_untrusted(
         &self,
         config: &UpstreamServerConfig,
@@ -324,11 +573,31 @@ impl GatewayMultiplexer {
         let Some(ref url) = config.url else {
             return (Vec::new(), Vec::new(), Vec::new(), false);
         };
+        if let Some(ref hdrs) = config.headers {
+            if let Err(e) = validate_custom_headers(hdrs) {
+                warn!("Rejected untrusted HTTP server '{}': {}", config.name, e);
+                return (Vec::new(), Vec::new(), Vec::new(), false);
+            }
+        }
         if let Err(e) = crate::SecurityValidator::validate_outbound_url(url) {
             warn!("SSRF firewall blocked untrusted HTTP server '{}': {}", config.name, e);
             return (Vec::new(), Vec::new(), Vec::new(), false);
         }
-        self.discover_http(config).await
+        self.discover_http_with_client(config, &self.untrusted_http_client).await
+    }
+
+    /// Commits a dynamically HTTP-registered upstream server and marks it untrusted so all subsequent
+    /// `tools/call`, `resources/read`, and `prompts/get` dispatches remain pinned to `SafeSsrfDnsResolver`.
+    pub fn commit_untrusted_discovered_server(
+        &mut self,
+        config: UpstreamServerConfig,
+        tools: Vec<ToolDefinition>,
+        resources: Vec<ResourceDefinition>,
+        prompts: Vec<PromptDefinition>,
+        connected: bool,
+    ) {
+        self.untrusted_dynamic_servers.insert(config.name.clone());
+        self.commit_discovered_server(config, tools, resources, prompts, connected);
     }
 
     /// Commits already-discovered upstream metadata under a brief write lock.
@@ -432,19 +701,37 @@ impl GatewayMultiplexer {
         let tool_count = server.tools.len();
 
         for tool in &server.tools {
-            self.tool_index.remove(&tool.name);
+            if self
+                .tool_index
+                .get(&tool.name)
+                .is_some_and(|srv| srv == server_name)
+            {
+                self.tool_index.remove(&tool.name);
+            }
             let fqn = format!("{}/{}", server_name, tool.name);
             self.tool_index.remove(&fqn);
         }
 
         for res in &server.resources {
-            self.resource_index.remove(&res.uri);
+            if self
+                .resource_index
+                .get(&res.uri)
+                .is_some_and(|srv| srv == server_name)
+            {
+                self.resource_index.remove(&res.uri);
+            }
             let fqn = format!("{}/{}", server_name, res.uri);
             self.resource_index.remove(&fqn);
         }
 
         for prompt in &server.prompts {
-            self.prompt_index.remove(&prompt.name);
+            if self
+                .prompt_index
+                .get(&prompt.name)
+                .is_some_and(|srv| srv == server_name)
+            {
+                self.prompt_index.remove(&prompt.name);
+            }
             let fqn = format!("{}/{}", server_name, prompt.name);
             self.prompt_index.remove(&fqn);
         }
@@ -499,7 +786,7 @@ impl GatewayMultiplexer {
                 config: Box::new(server.config.clone()),
                 bare_name,
                 arguments,
-                client: self.http_client.clone(),
+                client: self.client_for_server(server_name).clone(),
                 session_id,
                 http_sessions: Arc::clone(&self.http_sessions),
             })
@@ -524,8 +811,8 @@ impl GatewayMultiplexer {
         target.execute().await
     }
 
-    /// Read an upstream resource
-    pub async fn read_resource(&self, uri: &str) -> anyhow::Result<serde_json::Value> {
+    /// Resolves an upstream `resources/read` target under a short read lock so callers never hold `RwLock` across I/O.
+    pub fn resolve_resource_read(&self, uri: &str) -> anyhow::Result<ResourceReadTarget> {
         let server_name = self
             .resource_index
             .get(uri)
@@ -541,30 +828,39 @@ impl GatewayMultiplexer {
         }
 
         let prefix = format!("{}/", server_name);
-        let bare_uri = uri.strip_prefix(&prefix).unwrap_or(uri);
+        let bare_uri = uri.strip_prefix(&prefix).unwrap_or(uri).to_string();
 
         if let Some(ref url) = server.config.url {
-            let req = serde_json::json!({
-                "jsonrpc": "2.0",
-                "id": 1,
-                "method": "resources/read",
-                "params": { "uri": bare_uri }
-            });
-            let resp = self.send_mcp_http_request(server_name, url, &server.config, &req).await?;
-            resp.get("result").cloned().ok_or_else(|| anyhow::anyhow!("Resource read error: {:?}", resp.get("error")))
+            Ok(ResourceReadTarget::Http {
+                server_name: server_name.clone(),
+                url: url.clone(),
+                config: Box::new(server.config.clone()),
+                bare_uri,
+                client: self.client_for_server(server_name).clone(),
+                http_sessions: Arc::clone(&self.http_sessions),
+            })
         } else if let Some(conn) = self.stdio_connections.get(server_name) {
-            conn.send_request("resources/read", serde_json::json!({ "uri": bare_uri })).await
+            Ok(ResourceReadTarget::Stdio {
+                conn: conn.clone(),
+                bare_uri,
+            })
         } else {
             Err(anyhow::anyhow!("No connection for server '{}'", server_name))
         }
     }
 
-    /// Retrieve an upstream prompt by bare name or FQN (`server/prompt`)
-    pub async fn get_prompt(
+    /// Read an upstream resource
+    pub async fn read_resource(&self, uri: &str) -> anyhow::Result<serde_json::Value> {
+        let target = self.resolve_resource_read(uri)?;
+        target.execute().await
+    }
+
+    /// Resolves an upstream `prompts/get` target under a short read lock so callers never hold `RwLock` across I/O.
+    pub fn resolve_prompt_get(
         &self,
         name_or_fqn: &str,
         arguments: Option<serde_json::Value>,
-    ) -> anyhow::Result<serde_json::Value> {
+    ) -> anyhow::Result<PromptGetTarget> {
         let server_name = self
             .prompt_index
             .get(name_or_fqn)
@@ -580,35 +876,41 @@ impl GatewayMultiplexer {
         }
 
         let prefix = format!("{}/", server_name);
-        let bare_name = name_or_fqn.strip_prefix(&prefix).unwrap_or(name_or_fqn);
+        let bare_name = name_or_fqn
+            .strip_prefix(&prefix)
+            .unwrap_or(name_or_fqn)
+            .to_string();
         let args_val = arguments.unwrap_or_else(|| serde_json::json!({}));
 
         if let Some(ref url) = server.config.url {
-            let req = serde_json::json!({
-                "jsonrpc": "2.0",
-                "id": 1,
-                "method": "prompts/get",
-                "params": {
-                    "name": bare_name,
-                    "arguments": args_val
-                }
-            });
-            let resp = self.send_mcp_http_request(server_name, url, &server.config, &req).await?;
-            resp.get("result")
-                .cloned()
-                .ok_or_else(|| anyhow::anyhow!("Prompt get error: {:?}", resp.get("error")))
+            Ok(PromptGetTarget::Http {
+                server_name: server_name.clone(),
+                url: url.clone(),
+                config: Box::new(server.config.clone()),
+                bare_name,
+                arguments: args_val,
+                client: self.client_for_server(server_name).clone(),
+                http_sessions: Arc::clone(&self.http_sessions),
+            })
         } else if let Some(conn) = self.stdio_connections.get(server_name) {
-            conn.send_request(
-                "prompts/get",
-                serde_json::json!({
-                    "name": bare_name,
-                    "arguments": args_val
-                }),
-            )
-            .await
+            Ok(PromptGetTarget::Stdio {
+                conn: conn.clone(),
+                bare_name,
+                arguments: args_val,
+            })
         } else {
             Err(anyhow::anyhow!("No connection for server '{}'", server_name))
         }
+    }
+
+    /// Retrieve an upstream prompt by bare name or FQN (`server/prompt`)
+    pub async fn get_prompt(
+        &self,
+        name_or_fqn: &str,
+        arguments: Option<serde_json::Value>,
+    ) -> anyhow::Result<serde_json::Value> {
+        let target = self.resolve_prompt_get(name_or_fqn, arguments)?;
+        target.execute().await
     }
 
     /// Get all registered upstream tools
@@ -888,7 +1190,7 @@ impl GatewayMultiplexer {
         last_candidate.ok_or_else(|| anyhow::anyhow!("No valid JSON-RPC message found in SSE stream: {}", body_text))
     }
 
-    /// Send a Streamable HTTP-compliant MCP request with session tracking, Accept headers, and auth
+    /// Send a Streamable HTTP-compliant MCP request with session tracking, Accept headers, bounded reads, and auth
     pub async fn send_mcp_http_request(
         &self,
         server_name: &str,
@@ -896,131 +1198,39 @@ impl GatewayMultiplexer {
         config: &UpstreamServerConfig,
         payload: &serde_json::Value,
     ) -> anyhow::Result<serde_json::Value> {
-        let mut current_session = self.get_http_session_id(server_name);
-        let mut attempts = 0;
-
-        let method = payload.get("method").and_then(|m| m.as_str()).unwrap_or("");
-        let req_timeout = if method == "initialize" {
-            Duration::from_secs(config.handshake_timeout_secs.unwrap_or(15))
-        } else {
-            Duration::from_secs(config.request_timeout_secs.unwrap_or(30))
-        };
-
-        loop {
-            attempts += 1;
-            let mut builder = self.http_client.post(url)
-                .timeout(req_timeout)
-                .header("Content-Type", "application/json")
-                .header("Accept", "application/json, text/event-stream")
-                .header("MCP-Protocol-Version", "2025-03-26");
-
-            // Attach Mcp-Session-Id if previously established for this upstream server
-            if let Some(ref session_id) = current_session {
-                builder = builder.header("Mcp-Session-Id", session_id);
-            }
-
-            // Attach custom authentication headers from config
-            if let Some(ref headers) = config.headers {
-                for (k, v) in headers {
-                    builder = builder.header(k, v);
-                }
-            }
-
-            let resp = builder.json(payload).send().await?;
-            let status = resp.status();
-
-            // Session recovery on 404: if 404 and we had a session ID, clear and re-initialize once
-            if status == reqwest::StatusCode::NOT_FOUND && current_session.is_some() && attempts == 1 && method != "initialize" {
-                warn!(
-                    "Upstream server '{}' returned 404 for session {:?}. Session expired, re-initializing...",
-                    server_name, current_session
-                );
-                self.clear_http_session(server_name);
-                current_session = None;
-
-                let init_req = serde_json::json!({
-                    "jsonrpc": "2.0",
-                    "id": 100,
-                    "method": "initialize",
-                    "params": {
-                        "protocolVersion": "2025-03-26",
-                        "capabilities": {},
-                        "clientInfo": {
-                            "name": "chronofact-gateway",
-                            "version": env!("CARGO_PKG_VERSION")
-                        }
-                    }
-                });
-
-                let hs_timeout = Duration::from_secs(config.handshake_timeout_secs.unwrap_or(15));
-                let mut init_builder = self.http_client.post(url)
-                    .timeout(hs_timeout)
-                    .header("Content-Type", "application/json")
-                    .header("Accept", "application/json, text/event-stream")
-                    .header("MCP-Protocol-Version", "2025-03-26");
-                if let Some(ref headers) = config.headers {
-                    for (k, v) in headers {
-                        init_builder = init_builder.header(k, v);
-                    }
-                }
-
-                if let Ok(init_resp) = init_builder.json(&init_req).send().await {
-                    if init_resp.status().is_success() {
-                        if let Some(sess_val) = init_resp.headers().get("mcp-session-id") {
-                            if let Ok(sess_str) = sess_val.to_str() {
-                                let new_sid = sess_str.trim().to_string();
-                                current_session = Some(new_sid.clone());
-                                if let Ok(mut sessions) = self.http_sessions.write() {
-                                    sessions.insert(server_name.to_string(), new_sid);
-                                }
-                            }
-                        }
-
-                        let notify_req = serde_json::json!({
-                            "jsonrpc": "2.0",
-                            "method": "notifications/initialized"
-                        });
-                        let mut notify_builder = self.http_client.post(url)
-                            .header("Content-Type", "application/json")
-                            .header("MCP-Protocol-Version", "2025-03-26");
-                        if let Some(ref sid) = current_session {
-                            notify_builder = notify_builder.header("Mcp-Session-Id", sid);
-                        }
-                        if let Some(ref headers) = config.headers {
-                            for (k, v) in headers {
-                                notify_builder = notify_builder.header(k, v);
-                            }
-                        }
-                        let _ = notify_builder.json(&notify_req).send().await;
-
-                        continue;
-                    }
-                }
-            }
-
-            // Extract Mcp-Session-Id from response headers if present
-            if let Some(sess_val) = resp.headers().get("mcp-session-id") {
-                if let Ok(sess_str) = sess_val.to_str() {
-                    if let Ok(mut sessions) = self.http_sessions.write() {
-                        sessions.insert(server_name.to_string(), sess_str.trim().to_string());
-                    }
-                }
-            }
-
-            let content_type = resp.headers().get("content-type").and_then(|v| v.to_str().ok()).map(|s| s.to_string());
-            let body_text = resp.text().await?;
-
-            if !status.is_success() {
-                return Err(anyhow::anyhow!("Upstream HTTP server returned status {}: {}", status, body_text));
-            }
-
-            return Self::parse_mcp_response(content_type.as_deref(), &body_text);
-        }
+        self.send_mcp_http_request_with_client(
+            server_name,
+            url,
+            config,
+            payload,
+            self.client_for_server(server_name),
+        )
+        .await
     }
 
-    async fn discover_http(
+    async fn send_mcp_http_request_with_client(
+        &self,
+        server_name: &str,
+        url: &str,
+        config: &UpstreamServerConfig,
+        payload: &serde_json::Value,
+        client: &reqwest::Client,
+    ) -> anyhow::Result<serde_json::Value> {
+        execute_detached_mcp_http_request(
+            server_name,
+            url,
+            config,
+            payload,
+            client,
+            &self.http_sessions,
+        )
+        .await
+    }
+
+    async fn discover_http_with_client(
         &self,
         config: &UpstreamServerConfig,
+        client: &reqwest::Client,
     ) -> (Vec<ToolDefinition>, Vec<ResourceDefinition>, Vec<PromptDefinition>, bool) {
         let url = match config.url.as_ref() {
             Some(u) => u,
@@ -1041,7 +1251,10 @@ impl GatewayMultiplexer {
             }
         });
 
-        let init_resp = match self.send_mcp_http_request(&config.name, url, config, &init_req).await {
+        let init_resp = match self
+            .send_mcp_http_request_with_client(&config.name, url, config, &init_req, client)
+            .await
+        {
             Ok(j) => j,
             Err(e) => {
                 warn!("Gateway: Failed to initialize HTTP server '{}': {}", config.name, e);
@@ -1059,7 +1272,9 @@ impl GatewayMultiplexer {
             "jsonrpc": "2.0",
             "method": "notifications/initialized"
         });
-        let _ = self.send_mcp_http_request(&config.name, url, config, &notify_req).await;
+        let _ = self
+            .send_mcp_http_request_with_client(&config.name, url, config, &notify_req, client)
+            .await;
 
         let has_tools = caps.get("tools").is_some();
         let has_resources = caps.get("resources").is_some();
@@ -1084,7 +1299,10 @@ impl GatewayMultiplexer {
                     "params": params
                 });
                 req_id += 1;
-                match self.send_mcp_http_request(&config.name, url, config, &req).await {
+                match self
+                    .send_mcp_http_request_with_client(&config.name, url, config, &req, client)
+                    .await
+                {
                     Ok(body) => {
                         if let Some(res) = body.get("result") {
                             if let Some(arr) = res.get("tools").and_then(|t| t.as_array()) {
@@ -1126,7 +1344,10 @@ impl GatewayMultiplexer {
                     "params": params
                 });
                 req_id += 1;
-                match self.send_mcp_http_request(&config.name, url, config, &req).await {
+                match self
+                    .send_mcp_http_request_with_client(&config.name, url, config, &req, client)
+                    .await
+                {
                     Ok(body) => {
                         if let Some(res) = body.get("result") {
                             if let Some(arr) = res.get("resources").and_then(|r| r.as_array()) {
@@ -1168,7 +1389,10 @@ impl GatewayMultiplexer {
                     "params": params
                 });
                 req_id += 1;
-                match self.send_mcp_http_request(&config.name, url, config, &req).await {
+                match self
+                    .send_mcp_http_request_with_client(&config.name, url, config, &req, client)
+                    .await
+                {
                     Ok(body) => {
                         if let Some(res) = body.get("result") {
                             if let Some(arr) = res.get("prompts").and_then(|p| p.as_array()) {

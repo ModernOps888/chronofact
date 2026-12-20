@@ -5,7 +5,7 @@ use crate::gateway::GatewayMultiplexer;
 use crate::grounding::{ClaimExtractor, FactVerifier};
 use crate::memory::{DriftEvent, EpistemicTrajectory, MemoryEngine, PostTrainingPair, ProjectEntity};
 use crate::research::SearchEngine;
-use crate::security::ContentSanitizer;
+use crate::security::{ContentSanitizer, RateLimiter};
 use crate::temporal::{HorizonCalculator, ModelRegistry, TemporalScanner};
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -63,6 +63,7 @@ pub struct McpServer {
     tool_cache: Arc<ToolResponseCache>,
     cost_tracker: Arc<CostTracker>,
     sanitizer: Arc<ContentSanitizer>,
+    rate_limiter: Arc<RateLimiter>,
     gateway: Option<Arc<RwLock<GatewayMultiplexer>>>,
     circuit_breakers: Arc<RwLock<HashMap<String, GatewayCircuitBreaker>>>,
 }
@@ -87,6 +88,7 @@ impl McpServer {
             tool_cache: Arc::new(ToolResponseCache::default()),
             cost_tracker: Arc::new(CostTracker::default()),
             sanitizer: Arc::new(ContentSanitizer::new()),
+            rate_limiter: Arc::new(RateLimiter::default()),
             gateway,
             circuit_breakers: Arc::new(RwLock::new(HashMap::new())),
         }
@@ -106,6 +108,7 @@ impl McpServer {
             tool_cache: state.tool_cache.clone(),
             cost_tracker: state.cost_tracker.clone(),
             sanitizer: state.sanitizer.clone(),
+            rate_limiter: state.rate_limiter.clone(),
             gateway: state.gateway.clone(),
             circuit_breakers: Arc::new(RwLock::new(HashMap::new())),
         }
@@ -444,13 +447,37 @@ impl McpServer {
                     return Some(JsonRpcResponse::error(id, -32602, "Missing 'uri' parameter"));
                 }
                 if let Some(ref gw) = self.gateway {
-                    let gw_guard = gw.read().await;
-                    match gw_guard.read_resource(uri).await {
-                        Ok(val) => Some(JsonRpcResponse::success(id, val)),
-                        Err(e) => Some(JsonRpcResponse::error(
+                    // Release gw.read() BEFORE awaiting upstream network/stdio I/O
+                    let target_res = {
+                        let gw_guard = gw.read().await;
+                        gw_guard.resolve_resource_read(uri)
+                    };
+                    let target = match target_res {
+                        Ok(t) => t,
+                        Err(e) => {
+                            return Some(JsonRpcResponse::error(
+                                id,
+                                -32000,
+                                &format!("Failed to read resource '{}': {}", uri, e),
+                            ));
+                        }
+                    };
+                    match tokio::time::timeout(std::time::Duration::from_secs(60), target.execute()).await {
+                        Ok(Ok(val)) => {
+                            let sanitized = self
+                                .sanitizer
+                                .sanitize_external_json(val, &format!("mcp-resource://{}", uri));
+                            Some(JsonRpcResponse::success(id, sanitized))
+                        }
+                        Ok(Err(e)) => Some(JsonRpcResponse::error(
                             id,
                             -32000,
                             &format!("Failed to read resource '{}': {}", uri, e),
+                        )),
+                        Err(_) => Some(JsonRpcResponse::error(
+                            id,
+                            -32000,
+                            &format!("Timed out reading upstream resource '{}'", uri),
                         )),
                     }
                 } else {
@@ -486,13 +513,37 @@ impl McpServer {
                 }
                 let arguments = params.get("arguments").cloned();
                 if let Some(ref gw) = self.gateway {
-                    let gw_guard = gw.read().await;
-                    match gw_guard.get_prompt(name, arguments).await {
-                        Ok(val) => Some(JsonRpcResponse::success(id, val)),
-                        Err(e) => Some(JsonRpcResponse::error(
+                    // Release gw.read() BEFORE awaiting upstream network/stdio I/O
+                    let target_res = {
+                        let gw_guard = gw.read().await;
+                        gw_guard.resolve_prompt_get(name, arguments)
+                    };
+                    let target = match target_res {
+                        Ok(t) => t,
+                        Err(e) => {
+                            return Some(JsonRpcResponse::error(
+                                id,
+                                -32000,
+                                &format!("Failed to get prompt '{}': {}", name, e),
+                            ));
+                        }
+                    };
+                    match tokio::time::timeout(std::time::Duration::from_secs(60), target.execute()).await {
+                        Ok(Ok(val)) => {
+                            let sanitized = self
+                                .sanitizer
+                                .sanitize_external_json(val, &format!("mcp-prompt://{}", name));
+                            Some(JsonRpcResponse::success(id, sanitized))
+                        }
+                        Ok(Err(e)) => Some(JsonRpcResponse::error(
                             id,
                             -32000,
                             &format!("Failed to get prompt '{}': {}", name, e),
+                        )),
+                        Err(_) => Some(JsonRpcResponse::error(
+                            id,
+                            -32000,
+                            &format!("Timed out fetching upstream prompt '{}'", name),
                         )),
                     }
                 } else {
@@ -697,7 +748,10 @@ impl McpServer {
                     intervention_type: intervention_type.to_string(),
                     ground_truth_retrieved: ground_truth,
                 };
-                let _ = self.memory.record_drift_event(&drift_event);
+                let _ = self
+                    .memory
+                    .run_blocking(move |mem| mem.record_drift_event(&drift_event))
+                    .await;
 
                 if compact && !analysis.is_model_outdated_or_retired && analysis.outdated_warnings.is_empty() {
                     let clean_risk = ((analysis.temporal_risk_score as f64) * 100.0).round() / 100.0;
@@ -736,7 +790,10 @@ impl McpServer {
                     intervention_type: "WEB_RESEARCH_GROUNDING".to_string(),
                     ground_truth_retrieved: sources.iter().map(|s| s.title.clone()).collect::<Vec<_>>().join(" | "),
                 };
-                let _ = self.memory.record_drift_event(&drift_event);
+                let _ = self
+                    .memory
+                    .run_blocking(move |mem| mem.record_drift_event(&drift_event))
+                    .await;
 
                 Ok(json!({
                     "query": query,
@@ -930,9 +987,7 @@ impl McpServer {
                         )
                     },
                 };
-                let _ = self.memory.record_drift_event(&drift_event);
-
-                // Persist full untruncated EpistemicTrajectory and KTO post-training pairs (secrets redacted)
+                // Persist full untruncated EpistemicTrajectory and KTO post-training pairs (secrets redacted) off the async runtime
                 let verified_vec: Vec<_> = report
                     .claims
                     .iter()
@@ -971,7 +1026,6 @@ impl McpServer {
                     hallucination_risk_index: ledger_risk,
                     intervention_type: intervention,
                 };
-                let _ = self.memory.record_epistemic_trajectory(&trajectory);
 
                 let evidence_summary = crate::security::redact_secrets(
                     &sources
@@ -980,11 +1034,12 @@ impl McpServer {
                         .collect::<Vec<_>>()
                         .join("\n"),
                 );
+                let mut kto_pairs: Vec<PostTrainingPair> = Vec::new();
                 for vc in &report.claims {
                     let safe_stmt = crate::security::redact_secrets(&vc.claim.statement);
                     match vc.status {
                         crate::grounding::VerificationStatus::Entailed => {
-                            let _ = self.memory.record_post_training_pair(&PostTrainingPair {
+                            kto_pairs.push(PostTrainingPair {
                                 id: 0,
                                 timestamp: now_ts.clone(),
                                 project_id: "antigravity-ide".to_string(),
@@ -1001,7 +1056,7 @@ impl McpServer {
                             });
                         }
                         crate::grounding::VerificationStatus::Contradicted => {
-                            let _ = self.memory.record_post_training_pair(&PostTrainingPair {
+                            kto_pairs.push(PostTrainingPair {
                                 id: 0,
                                 timestamp: now_ts.clone(),
                                 project_id: "antigravity-ide".to_string(),
@@ -1020,6 +1075,17 @@ impl McpServer {
                         crate::grounding::VerificationStatus::Unverified => {}
                     }
                 }
+                let _ = self
+                    .memory
+                    .run_blocking(move |mem| {
+                        let _ = mem.record_drift_event(&drift_event);
+                        let _ = mem.record_epistemic_trajectory(&trajectory);
+                        for pair in &kto_pairs {
+                            let _ = mem.record_post_training_pair(pair);
+                        }
+                        Ok(())
+                    })
+                    .await;
 
                 Ok(json!(report))
             }
@@ -1063,35 +1129,57 @@ impl McpServer {
                 }
                 // Report every missing/invalid required field at once (schema-driven).
                 tools::validate_required_string_args("chronofact_memory_save", &effective_args)?;
+                if !self.rate_limiter.acquire(1.0) {
+                    return Err("Rate limit exceeded for chronofact_memory_save".to_string());
+                }
                 let field = |k: &str| effective_args.get(k).and_then(|v| v.as_str()).unwrap_or_default();
-                let project_id = field("project_id");
-                let entity_name = field("entity_name");
-                let entity_type = field("entity_type");
-                let definition = crate::security::redact_secrets(field("definition"));
-                let version = effective_args.get("version").and_then(|v| v.as_str()).unwrap_or("1.0.0");
+                let project_id = field("project_id").trim().to_string();
+                let entity_name = self.sanitizer.sanitize_memory_field(field("entity_name"), true);
+                let entity_type_clean = self.sanitizer.sanitize_memory_field(field("entity_type"), true);
+                let entity_type = if entity_type_clean.is_empty() {
+                    "ARCHITECTURE_RULE".to_string()
+                } else {
+                    entity_type_clean
+                };
+                let definition = self.sanitizer.sanitize_memory_field(field("definition"), false);
+                if entity_name.is_empty() || definition.is_empty() {
+                    return Err("entity_name and definition must be non-empty after sanitization".to_string());
+                }
+                let version_raw = effective_args.get("version").and_then(|v| v.as_str()).unwrap_or("1.0.0");
+                let version_clean = self.sanitizer.sanitize_memory_field(version_raw, true);
+                let version = if version_clean.is_empty() {
+                    "1.0.0".to_string()
+                } else {
+                    version_clean
+                };
 
                 let entity = ProjectEntity {
                     id: format!("{}:{}", project_id, entity_name.to_lowercase().replace(' ', "_")),
-                    project_id: project_id.to_string(),
-                    entity_name: entity_name.to_string(),
-                    entity_type: entity_type.to_string(),
+                    project_id: project_id.clone(),
+                    entity_name: entity_name.clone(),
+                    entity_type: entity_type.clone(),
                     definition: definition.clone(),
-                    version: version.to_string(),
+                    version,
                     updated_at: chrono::Utc::now().to_rfc3339(),
                 };
+                let saved_id = entity.id.clone();
 
-                self.memory.upsert_entity(&entity).map_err(|e| e.to_string())?;
-
-                // Also record an event in L2 scoped to the target project_id
                 let session_key = format!("mcp-session:{}", project_id);
-                let _ = self.memory.record_event(
-                    &session_key,
-                    "MEMORY_RECORD",
-                    &format!("Updated entity '{}' ({})", entity_name, entity_type),
-                    Some(&definition),
-                );
+                self.memory
+                    .run_blocking(move |mem| {
+                        mem.upsert_entity(&entity)?;
+                        let _ = mem.record_event(
+                            &session_key,
+                            "MEMORY_RECORD",
+                            &format!("Updated entity '{}' ({})", entity_name, entity_type),
+                            Some(&definition),
+                        );
+                        Ok(())
+                    })
+                    .await
+                    .map_err(|e| e.to_string())?;
 
-                Ok(json!({ "status": "saved", "entity_id": entity.id }))
+                Ok(json!({ "status": "saved", "entity_id": saved_id }))
             }
             "chronofact_memory_prune" => {
                 let max_rows = args
@@ -1099,24 +1187,76 @@ impl McpServer {
                     .and_then(|v| v.as_u64())
                     .map(|n| n as usize)
                     .unwrap_or(crate::memory::DEFAULT_MAX_TELEMETRY_ROWS);
-                let project_id = args.get("project_id").and_then(|v| v.as_str());
-                let entity_id = args.get("entity_id").and_then(|v| v.as_str());
-                let stale_days = args.get("stale_entity_days").and_then(|v| v.as_i64());
+                let project_id = args
+                    .get("project_id")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                let confirm_all_projects = args
+                    .get("confirm_all_projects")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                if project_id.is_none() && !confirm_all_projects {
+                    return Err(
+                        "Explicit non-empty 'project_id' is required for chronofact_memory_prune (or set 'confirm_all_projects': true to authorize global pruning across all projects)"
+                            .to_string(),
+                    );
+                }
+                let entity_id = args
+                    .get("entity_id")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                let stale_days = match args.get("stale_entity_days") {
+                    None | Some(Value::Null) => None,
+                    Some(v) => {
+                        let Some(days) = v.as_i64() else {
+                            return Err("Invalid 'stale_entity_days': must be a positive integer (> 0)".to_string());
+                        };
+                        if days <= 0 {
+                            return Err(format!(
+                                "Invalid 'stale_entity_days' ({}): must be a positive integer (> 0)",
+                                days
+                            ));
+                        }
+                        Some(days)
+                    }
+                };
 
                 let report = self
                     .memory
-                    .prune_maintenance(max_rows, project_id, entity_id, stale_days)
+                    .run_blocking(move |mem| {
+                        mem.prune_maintenance(
+                            max_rows,
+                            project_id.as_deref(),
+                            entity_id.as_deref(),
+                            stale_days,
+                        )
+                    })
+                    .await
                     .map_err(|e| format!("Memory retention prune error: {e}"))?;
                 Ok(json!({ "status": "pruned", "report": report }))
             }
             "chronofact_memory_dossier" => {
-                let project_id = args.get("project_id").and_then(|v| v.as_str()).ok_or("Missing project_id")?;
-                let query = args.get("query").and_then(|v| v.as_str());
-                let dossier = if let Some(q) = query {
-                    self.memory.get_relevant_dossier(project_id, q).map_err(|e| e.to_string())?
-                } else {
-                    self.memory.get_dossier(project_id).map_err(|e| e.to_string())?
-                };
+                let project_id = args
+                    .get("project_id")
+                    .and_then(|v| v.as_str())
+                    .ok_or("Missing project_id")?
+                    .to_string();
+                let query = args.get("query").and_then(|v| v.as_str()).map(str::to_string);
+                let dossier = self
+                    .memory
+                    .run_blocking(move |mem| {
+                        if let Some(ref q) = query {
+                            mem.get_relevant_dossier(&project_id, q)
+                        } else {
+                            mem.get_dossier(&project_id)
+                        }
+                    })
+                    .await
+                    .map_err(|e| e.to_string())?;
                 Ok(json!(dossier))
             }
             "chronofact_query" => {
@@ -1125,7 +1265,13 @@ impl McpServer {
                 let query = args.get("query").and_then(|v| v.as_str()).ok_or("Missing query")?;
 
                 // 1. Relevance-Gated Memory Dossier (Zero-Pollution)
-                let dossier = self.memory.get_relevant_dossier(project_id, query).map_err(|e| e.to_string())?;
+                let proj_owned = project_id.to_string();
+                let query_owned = query.to_string();
+                let dossier = self
+                    .memory
+                    .run_blocking(move |mem| mem.get_relevant_dossier(&proj_owned, &query_owned))
+                    .await
+                    .map_err(|e| e.to_string())?;
 
                 // 2. Temporal Horizon
                 let model = self.model_registry.lookup(model_id);
@@ -1166,7 +1312,10 @@ impl McpServer {
                         sources.iter().map(|s| s.title.clone()).collect::<Vec<_>>().join(" | ")
                     },
                 };
-                let _ = self.memory.record_drift_event(&drift_event);
+                let _ = self
+                    .memory
+                    .run_blocking(move |mem| mem.record_drift_event(&drift_event))
+                    .await;
 
                 let cache_optimized = CostTracker::assemble_cache_aligned_prompt_with_mode(
                     project_id,
@@ -1203,9 +1352,14 @@ impl McpServer {
                 self.cost_tracker.record_savings(routing.pruned_tools, routing.tokens_saved);
                 let cost_usd = (routing.tokens_saved as f64 * 0.000003 * 10000.0).round() / 10000.0;
                 let safe_cost_query = crate::security::redact_secrets(query);
+                let pruned_tools = routing.pruned_tools;
+                let tokens_saved = routing.tokens_saved;
                 let _ = self
                     .memory
-                    .record_cost_event(&safe_cost_query, routing.pruned_tools, routing.tokens_saved, cost_usd);
+                    .run_blocking(move |mem| {
+                        mem.record_cost_event(&safe_cost_query, pruned_tools, tokens_saved, cost_usd)
+                    })
+                    .await;
 
                 let cache_prefix = CostTracker::generate_cache_aligned_prefix("antigravity-ide");
                 let schemas_json = serde_json::to_string_pretty(&routing.selected_tools).unwrap_or_default();
@@ -1233,7 +1387,11 @@ impl McpServer {
             }
             "chronofact_cost_metrics" => {
                 let (hits, misses, entries, _hit_rate) = self.tool_cache.stats();
-                let db_totals = self.memory.get_cost_totals().unwrap_or((0, 0, 0, 0.0));
+                let db_totals = self
+                    .memory
+                    .run_blocking(|mem| mem.get_cost_totals())
+                    .await
+                    .unwrap_or((0, 0, 0, 0.0));
                 let metrics = self.cost_tracker.get_metrics_with_db(db_totals, hits, misses, entries);
                 Ok(json!(metrics))
             }
@@ -1252,9 +1410,14 @@ impl McpServer {
                 self.cost_tracker.record_savings(routing.pruned_tools, routing.tokens_saved);
                 let cost_usd = (routing.tokens_saved as f64 * 0.000003 * 10000.0).round() / 10000.0;
                 let safe_cost_query = crate::security::redact_secrets(query);
+                let pruned_tools = routing.pruned_tools;
+                let tokens_saved = routing.tokens_saved;
                 let _ = self
                     .memory
-                    .record_cost_event(&safe_cost_query, routing.pruned_tools, routing.tokens_saved, cost_usd);
+                    .run_blocking(move |mem| {
+                        mem.record_cost_event(&safe_cost_query, pruned_tools, tokens_saved, cost_usd)
+                    })
+                    .await;
 
                 Ok(json!({
                     "query": query,
@@ -1309,7 +1472,7 @@ impl McpServer {
                 let safe_violations = serde_json::to_string(&report.violations)
                     .map(|s| crate::security::redact_secrets(&s))
                     .unwrap_or_else(|_| "[]".to_string());
-                let _ = self.memory.record_epistemic_trajectory(&EpistemicTrajectory {
+                let traj = EpistemicTrajectory {
                     id: 0,
                     timestamp: now_ts.clone(),
                     project_id: "antigravity-ide".to_string(),
@@ -1326,8 +1489,8 @@ impl McpServer {
                     } else {
                         "CODE_INVARIANT_VERIFIED".to_string()
                     },
-                });
-                let _ = self.memory.record_post_training_pair(&PostTrainingPair {
+                };
+                let pair = PostTrainingPair {
                     id: 0,
                     timestamp: now_ts,
                     project_id: "antigravity-ide".to_string(),
@@ -1341,7 +1504,15 @@ impl McpServer {
                     kto_weight: if report.violations_count > 0 { 2.25 } else { 1.0 },
                     source_evidence: safe_violations,
                     reward_score: if report.violations_count > 0 { -1.0 } else { 1.0 },
-                });
+                };
+                let _ = self
+                    .memory
+                    .run_blocking(move |mem| {
+                        let _ = mem.record_epistemic_trajectory(&traj);
+                        let _ = mem.record_post_training_pair(&pair);
+                        Ok(())
+                    })
+                    .await;
 
                 Ok(json!(report))
             }
@@ -1409,22 +1580,32 @@ impl McpServer {
                 }))
             }
             "chronofact_horizon_sync" => {
-                let url = args
-                    .get("url")
-                    .and_then(|v| v.as_str())
-                    .map(str::trim)
+                let allowed_url = std::env::var(crate::temporal::registry::HORIZON_URL_ENV_VAR)
+                    .ok()
+                    .map(|s| s.trim().to_string())
                     .filter(|s| !s.is_empty())
-                    .map(str::to_string)
-                    .or_else(|| {
-                        std::env::var(crate::temporal::registry::HORIZON_URL_ENV_VAR)
-                            .ok()
-                            .filter(|s| !s.trim().is_empty())
-                    })
                     .unwrap_or_else(|| crate::temporal::DEFAULT_HORIZON_SYNC_URL.to_string());
+
+                match args.get("url") {
+                    None | Some(Value::Null) => {}
+                    Some(Value::String(s)) => {
+                        let caller_url = s.trim();
+                        if !caller_url.is_empty() && caller_url != allowed_url {
+                            return Err(format!(
+                                "Security policy rejected caller-supplied horizon sync URL '{}' over MCP. Arbitrary remote URLs are forbidden via MCP; omit 'url' to use the operator-configured endpoint ('{}') or run 'chronofact horizon-sync --url <HTTPS_URL>' via local CLI.",
+                                caller_url, allowed_url
+                            ));
+                        }
+                    }
+                    Some(_) => {
+                        return Err("Invalid 'url' parameter: expected string".to_string());
+                    }
+                }
+
                 let cache_path = crate::temporal::default_horizon_cache_path();
                 let res = self
                     .model_registry
-                    .sync_from_url(&url, Some(&cache_path))
+                    .sync_from_url(&allowed_url, Some(&cache_path))
                     .await?;
                 Ok(json!(res))
             }
@@ -1458,21 +1639,26 @@ impl McpServer {
         }
 
         // 2. Read-Only Gating for Cache Check: only cache tools that declare readOnlyHint: true
-        let (is_read_only, canonical_tool_name, server_name) = {
+        //    Skip local disk FS metadata probing whenever the upstream server is an HTTP transport.
+        let (is_read_only, canonical_tool_name, server_name, is_http_upstream) = {
             let gw_guard = gw.read().await;
             let ro = gw_guard.get_tool_definition(name).map(|t| t.is_read_only()).unwrap_or(false);
             let srv = gw_guard.find_tool_server(name).unwrap_or_else(|| "default".to_string());
+            let is_http = gw_guard.is_http_server(&srv);
             let canonical = if let Some(server) = gw_guard.find_tool_server(name) {
                 let bare = name.split_once('/').map(|(_, b)| b).unwrap_or(name);
                 format!("{}/{}", server, bare)
             } else {
                 name.to_string()
             };
-            (ro, canonical, srv)
+            (ro, canonical, srv, is_http)
         };
 
         if is_read_only {
-            if let Some(cached) = self.tool_cache.get(&canonical_tool_name, args) {
+            if let Some(cached) = self
+                .tool_cache
+                .get_with_fs_probe(&canonical_tool_name, args, !is_http_upstream)
+            {
                 let has_multimodal_content = cached
                     .get("content")
                     .and_then(|c| c.as_array())
@@ -1592,30 +1778,37 @@ impl McpServer {
 
         // 5. Cache result for read-only tools, or invalidate cache for mutating tools
         if is_read_only {
-            self.tool_cache.put(&canonical_tool_name, args, sanitized_result.clone());
+            self.tool_cache.put_with_fs_probe(
+                &canonical_tool_name,
+                args,
+                sanitized_result.clone(),
+                !is_http_upstream,
+            );
         } else {
             self.tool_cache.invalidate_server(&server_name);
-            let tool_lower = name.to_lowercase();
-            if tool_lower.contains("write")
-                || tool_lower.contains("edit")
-                || tool_lower.contains("replace")
-                || tool_lower.contains("modify")
-                || tool_lower.contains("delete")
-                || tool_lower.contains("remove")
-            {
-                if let Some(path) = ToolResponseCache::extract_path(args) {
-                    self.tool_cache.invalidate_path(&path);
-                } else {
+            if !is_http_upstream {
+                let tool_lower = name.to_lowercase();
+                if tool_lower.contains("write")
+                    || tool_lower.contains("edit")
+                    || tool_lower.contains("replace")
+                    || tool_lower.contains("modify")
+                    || tool_lower.contains("delete")
+                    || tool_lower.contains("remove")
+                {
+                    if let Some(path) = ToolResponseCache::extract_path(args) {
+                        self.tool_cache.invalidate_path(&path);
+                    } else {
+                        self.tool_cache.invalidate_filesystem_entries();
+                    }
+                } else if tool_lower.contains("command")
+                    || tool_lower.contains("exec")
+                    || tool_lower.contains("run")
+                    || tool_lower.contains("terminal")
+                    || tool_lower.contains("shell")
+                    || tool_lower.contains("bash")
+                {
                     self.tool_cache.invalidate_filesystem_entries();
                 }
-            } else if tool_lower.contains("command")
-                || tool_lower.contains("exec")
-                || tool_lower.contains("run")
-                || tool_lower.contains("terminal")
-                || tool_lower.contains("shell")
-                || tool_lower.contains("bash")
-            {
-                self.tool_cache.invalidate_filesystem_entries();
             }
         }
 

@@ -41,6 +41,40 @@ async fn loopback_host_guard(req: Request, next: Next) -> Result<Response, Statu
     Ok(next.run(req).await)
 }
 
+/// Perimeter CSRF, Fetch-Metadata, Origin, and Admin-Token guard enforced across all `/api/*`
+/// routes except `/api/health`.
+async fn api_perimeter_guard(bound_port: u16, req: Request, next: Next) -> Result<Response, StatusCode> {
+    let path = req.uri().path();
+    if path == "/api/health" || req.method() == axum::http::Method::OPTIONS {
+        return Ok(next.run(req).await);
+    }
+
+    let headers = req.headers();
+
+    // 1. Enforce Sec-Fetch-Site (`same-origin` or `none` only)
+    if let Some(sfs) = headers.get("sec-fetch-site").and_then(|v| v.to_str().ok()) {
+        let trimmed = sfs.trim();
+        if trimmed != "same-origin" && trimmed != "none" {
+            return Err(StatusCode::FORBIDDEN);
+        }
+    }
+
+    // 2. Enforce Origin (`:3030` / bound port only by default; `:5173` permitted ONLY when
+    //    `CHRONOFACT_ALLOW_VITE_DEV=1` or valid `CHRONOFACT_ADMIN_TOKEN` header is sent)
+    if let Some(origin) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) {
+        if !is_allowed_cockpit_origin(origin.trim(), headers, bound_port) {
+            return Err(StatusCode::FORBIDDEN);
+        }
+    }
+
+    // 3. Enforce CHRONOFACT_ADMIN_TOKEN across all `/api/*` routes (except `/api/health`) whenever configured
+    if configured_admin_token().is_some() && !has_valid_admin_token_header(headers) {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+
+    Ok(next.run(req).await)
+}
+
 async fn security_headers_middleware(req: Request, next: Next) -> Response {
     let mut resp = next.run(req).await;
     let headers = resp.headers_mut();
@@ -78,27 +112,16 @@ impl ApiServer {
     }
 
     pub fn router(&self) -> Router {
+        let bound_port = self.port;
         let cors = CorsLayer::new()
-            .allow_origin(tower_http::cors::AllowOrigin::predicate(|origin, _| {
-                let Ok(s) = origin.to_str() else {
-                    return false;
-                };
-                let Ok(parsed) = url::Url::parse(s) else {
-                    return false;
-                };
-                if parsed.scheme() != "http" || !parsed.username().is_empty() || parsed.password().is_some() {
-                    return false;
-                }
-                let host_ok = matches!(
-                    parsed.host_str(),
-                    Some("localhost") | Some("127.0.0.1") | Some("[::1]")
-                );
-                // Strictly allow only ChronoFact's own local UI (:5173) and API (:3030) origins
-                let port_ok = parsed
-                    .port()
-                    .map_or(false, |p| matches!(p, 3030 | 5173));
-                host_ok && port_ok
-            }))
+            .allow_origin(tower_http::cors::AllowOrigin::predicate(
+                move |origin, parts| {
+                    let Ok(s) = origin.to_str() else {
+                        return false;
+                    };
+                    is_allowed_cockpit_origin(s.trim(), &parts.headers, bound_port)
+                },
+            ))
             .allow_methods(Any)
             .allow_headers(Any);
 
@@ -119,8 +142,11 @@ impl ApiServer {
             .route("/api/gateway/servers", get(list_gateway_servers).post(register_gateway_server))
             .route("/api/gateway/tools", get(list_gateway_tools))
             .route("/api/gateway/call", post(call_gateway_tool))
-            .layer(middleware::from_fn(security_headers_middleware))
+            .layer(middleware::from_fn(move |req, next| {
+                api_perimeter_guard(bound_port, req, next)
+            }))
             .layer(cors)
+            .layer(middleware::from_fn(security_headers_middleware))
             .layer(middleware::from_fn(loopback_host_guard))
             .with_state(self.state.clone())
     }

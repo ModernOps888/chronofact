@@ -1,4 +1,4 @@
-use super::registry::ModelHorizon;
+use super::registry::{sanitize_horizon_field, ModelHorizon};
 use super::scanner::TemporalScanResult;
 use chrono::{Datelike, NaiveDate};
 use serde::{Deserialize, Serialize, Serializer};
@@ -38,30 +38,36 @@ impl HorizonCalculator {
         scan: &TemporalScanResult,
         current_date: NaiveDate,
     ) -> HorizonAnalysis {
+        let safe_model_id = sanitize_horizon_field(&model.model_id, 128);
+        let safe_display_name = sanitize_horizon_field(&model.display_name, 160);
+        let safe_vendor = sanitize_horizon_field(&model.vendor, 128);
+        let safe_status = sanitize_horizon_field(&model.status, 160);
+        let safe_notes = sanitize_horizon_field(&model.notes, 512);
+
         let days_post_cutoff = (current_date - model.official_knowledge_cutoff).num_days();
         let days_post_freeze = (current_date - model.estimated_training_freeze).num_days();
 
-        let is_retired = model.status.contains("Retired")
-            || model.status.contains("Retiring")
-            || model.status.contains("Deprecated")
-            || model.status.contains("Superseded");
+        let is_retired = safe_status.contains("Retired")
+            || safe_status.contains("Retiring")
+            || safe_status.contains("Deprecated")
+            || safe_status.contains("Superseded");
 
-        let recommended_replacement = if model.model_id.contains("3-5")
-            || model.model_id.contains("3-7")
-            || model.model_id.contains("claude-3")
-            || model.model_id.contains("opus-4-1")
+        let recommended_replacement = if safe_model_id.contains("3-5")
+            || safe_model_id.contains("3-7")
+            || safe_model_id.contains("claude-3")
+            || safe_model_id.contains("opus-4-1")
         {
             Some("Claude Mythos 5.2 / Claude Opus 5.5 / Claude Sonnet 5.5".to_string())
-        } else if model.model_id.contains("gemini-4-argon") || model.model_id.contains("gemini-2") {
+        } else if safe_model_id.contains("gemini-4-argon") || safe_model_id.contains("gemini-2") {
             Some("Gemini 4 Carbon (gemini-4-carbon) / Gemini 4 Neon".to_string())
-        } else if model.model_id.contains("grok-3") || model.model_id.contains("grok-2") {
+        } else if safe_model_id.contains("grok-3") || safe_model_id.contains("grok-2") {
             Some("Grok 4.7 (xAI)".to_string())
-        } else if model.model_id.contains("gpt-4")
-            || model.model_id.contains("gpt-5")
-            || model.model_id == "o3"
-            || model.model_id == "o3-mini"
-            || model.model_id == "o4-mini"
-            || model.model_id == "o1"
+        } else if safe_model_id.contains("gpt-4")
+            || safe_model_id.contains("gpt-5")
+            || safe_model_id == "o3"
+            || safe_model_id == "o3-mini"
+            || safe_model_id == "o4-mini"
+            || safe_model_id == "o1"
         {
             Some("GPT-6.3 Astra / GPT-6.2 Sol / GPT-6.1 Terra".to_string())
         } else if !scan.outdated_models_flagged.is_empty() {
@@ -88,11 +94,16 @@ impl HorizonCalculator {
             None
         };
 
-        let mut outdated_warnings = scan.outdated_models_flagged.clone();
+        let mut outdated_warnings: Vec<String> = scan
+            .outdated_models_flagged
+            .iter()
+            .map(|w| sanitize_horizon_field(w, 320))
+            .filter(|w| !w.is_empty())
+            .collect();
         if is_retired {
             outdated_warnings.push(format!(
                 "Selected model '{}' is {}! {}",
-                model.display_name, model.status, model.notes
+                safe_display_name, safe_status, safe_notes
             ));
         }
 
@@ -145,7 +156,7 @@ impl HorizonCalculator {
                 CURRENT_EVALUATION_DATE: {} | MODEL: {} | TRAINING_FREEZE: {} (+{} days) | QUERY_TEMPORAL_RISK: {:.2} | GROUNDING_MANDATORY: NO\n\
                 </chronofact_temporal_anchor>",
                 current_date.format("%Y-%m-%d"),
-                model.display_name,
+                safe_display_name,
                 model.estimated_training_freeze.format("%Y-%m-%d"),
                 days_post_freeze,
                 effective_temporal_risk,
@@ -167,9 +178,9 @@ impl HorizonCalculator {
             knowledge boundaries rather than hallucinating plausible details.\n\
             </chronofact_temporal_anchor>",
             current_date.format("%Y-%m-%d"),
-            model.display_name,
-            model.vendor,
-            model.status,
+            safe_display_name,
+            safe_vendor,
+            safe_status,
             model.official_knowledge_cutoff.format("%Y-%m-%d"),
             days_post_cutoff,
             model.estimated_training_freeze.format("%Y-%m-%d"),
@@ -182,9 +193,9 @@ impl HorizonCalculator {
 
         HorizonAnalysis {
             current_date,
-            model_id: model.model_id.clone(),
-            model_name: model.display_name.clone(),
-            model_status: model.status.clone(),
+            model_id: safe_model_id,
+            model_name: safe_display_name,
+            model_status: safe_status,
             official_cutoff: model.official_knowledge_cutoff,
             training_freeze: model.estimated_training_freeze,
             days_post_cutoff,

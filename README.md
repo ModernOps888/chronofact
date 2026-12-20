@@ -3,21 +3,27 @@
 
 [![Release: v1.5.1](https://img.shields.io/badge/release-v1.5.1-emerald.svg)](https://github.com/ModernOps888/chronofact/releases/tag/v1.5.1)
 [![Rust 1.80+](https://img.shields.io/badge/rust-1.80%2B-orange.svg)](https://www.rust-lang.org)
-[![CI Tests: 140/140 Passed](https://img.shields.io/badge/ci%20tests-140%2F140%20passed-brightgreen.svg)](https://github.com/ModernOps888/chronofact/actions)
+[![CI Tests: 151/151 Passed](https://img.shields.io/badge/ci%20tests-151%2F151%20passed-brightgreen.svg)](https://github.com/ModernOps888/chronofact/actions)
 [![Security: Self-Assessed](https://img.shields.io/badge/security-self--assessed%20controls-blue.svg)](docs/SECURITY_AUDIT.md)
 [![MCP Protocol v1](https://img.shields.io/badge/mcp-compliant-purple.svg)](https://modelcontextprotocol.io)
 
 ---
 
-## What's New in v1.5.1 (Dec 14, 2026 Model Horizon Refresh & MCP Wire Sync)
+## What's New in v1.5.1 (Dec 20, 2026 Security Hardening, Horizon Refresh & Proptest Fuzzing)
 
+- **Security & Engineering Remediation (`0` Clippy Warnings, `151/151` Tests Passing)**:
+  - **Horizon Sync & Anchor Hardening (`src/temporal/registry.rs`, `src/temporal/horizon.rs`, `src/mcp/server.rs`)**: Locked MCP `chronofact_horizon_sync` to the operator-configured `CHRONOFACT_HORIZON_URL` or `DEFAULT_HORIZON_SYNC_URL` (rejecting arbitrary caller URLs over MCP while keeping local CLI `chronofact horizon-sync --url <HTTPS_URL>` available to operators); enforced strict `https://` scheme validation; enforced `preserve_curated_eol = true` across all remote feeds so curated `Retired`/`EOL`/`Retiring` and curated `Active` models cannot be overwritten; persisted only `is_live_synced == true` entries with their `aliases` in `model_horizon_cache.json`; applied `load_environmental_overrides()` after cache merge; and sanitized `model_id`, `display_name`, `vendor`, `status`, and `notes` before constructing `<chronofact_temporal_anchor>`.
+  - **Trusted Config Discovery & Stateless CLI Isolation (`src/config.rs`, `src/main.rs`)**: Removed untrusted CWD `./servers.json`, `../servers.json`, and `./chronofact_models.json` auto-discovery (`servers.json` loads strictly from `CHRONOFACT_SERVERS`, user home config directories, or ChronoFact's own binary installation directory), and restricted `MemoryEngine::open` strictly to stateful `serve` and `mcp` subcommands.
+  - **`CodeInvariantChecker` Comment & Scope Hardening (`src/grounding/code_invariants.rs`)**: Restricted leading `*` line skipping to active `/* ... */` block comments; gated `--` comment skipping on SQL/Lean/Lua/Haskell/Ada contexts; gated `"""`/`'''` docstrings on Python contexts while scanning trailing code after same-line closing delimiters; and scoped `allowlist`/`whitelist` (`INV-SEC-SSRF-UNCHECKED`) and `canonicalize(` (`INV-SEC-PATH-TRAVERSAL`) exemptions to a local `+/-12`-line window around each sink.
+  - **Connection-Time DNS Pinning, Bounded Chunked Reads & NT Path Guard (`src/security/validator.rs`, `src/gateway/multiplexer.rs`, `src/research/*`, `src/cost/cache.rs`)**: Attached `SafeSsrfDnsResolver` (and `StaticGatewayDnsResolver` for static `servers.json` upstreams) to every outbound `reqwest::Client` to prevent DNS-rebinding TOCTOU; replaced unbounded body reads with chunk-streamed `read_response_bytes_bounded` (`16 MiB` gateway cap, `6 MiB` horizon sync cap, `4 MiB` research/registry/EOL cap); blocked Windows NT `\??\` device paths; and disabled local filesystem metadata probing in `ToolResponseCache` for HTTP upstream tools.
+  - **`:3030` HTTP Perimeter, Gateway Multiplexer & SQLite `cost_totals_rollup` (`src/proxy/*`, `src/mcp/server.rs`, `src/memory/*`)**: Added an Axum perimeter middleware enforcing `Sec-Fetch-Site` (`same-origin` / `none`), `Origin` (`:3030` by default; `:5173` permitted only when `CHRONOFACT_ALLOW_VITE_DEV=1` or a valid `CHRONOFACT_ADMIN_TOKEN` header is sent), and `CHRONOFACT_ADMIN_TOKEN` across all `/api/*` routes except `/api/health`; added `binary_sha256` and `git_commit` to `/api/health`; applied `RateLimiter` and `ContentSanitizer::sanitize_memory_field` to L3 memory writes across HTTP and MCP; released `gw.read().await` prior to upstream I/O and sanitized `resources/read` and `prompts/get` JSON responses; blocked forbidden custom upstream headers (`host`, `content-length`, `transfer-encoding`, `mcp-session-id`) and guarded bare-index removal in `mark_server_disconnected`; configured real `PRAGMA busy_timeout = 5000;`, offloaded async-handler SQLite calls via `tokio::task::spawn_blocking`, enforced positive `stale_entity_days > 0` and explicit `project_id` (or `confirm_all_projects: true`) in `chronofact_memory_prune` with RFC3339 timestamp parsing and `SAVEPOINT` transactions, and added `cost_totals_rollup` so pruning `cost_events` never rolls back `get_cost_totals()`.
 - **Model Horizon & EOL Calibration (`data/model_horizon.json`)**:
   - Updated verified public release dates for `gpt-6.3-astra` (`2026-12-11`), `gpt-6.2-astra` (`2026-11-17`), `gpt-6.2-sol` (`2026-11-17`), `claude-mythos-5-2` (`2026-11-09`), `claude-fable-5-2` (`2026-11-09`), `claude-haiku-5-5` (`2026-10-07`), `gemini-4-neon` (`2026-11-18`), and `gemini-4-hydrogen` (`2026-11-12`).
   - Added retired and retiring models (`claude-sonnet-4-5` retired `2026-11-30`, `gpt-5-pro` retired `2026-12-11`, `gemini-3.6-flash` retired `2026-11-19`, `gpt-4.1` retiring `2027-01-14`, `gemini-3.7-flash` retiring `2027-01-28`) and separated `llama-3-3-70b` from `llama-4` into its own superseded entry.
 - **Cost & Prompt Cache Documentation (`src/cost/tracker.rs`)**:
   - Refreshed baseline cost comments (`$2.00` per 1M tokens for `Claude Sonnet 5.5` / `GPT-6.2 Sol`) and documented the `512`-token Claude 5.5 prompt cache floor alongside the `1,024`-token OpenAI floor.
 - **MCP Wire Protocol Compatibility**:
-  - Explicitly documented **MCP 2025-03-26** (with **2024-11-05** fallback) wire protocol negotiation across `McpServer` and upstream gateway multiplexing.
+  - Inbound `McpServer` (`initialize`) replies with **MCP 2024-11-05** when a client explicitly requests `protocolVersion: "2024-11-05"` and defaults to **MCP 2025-03-26** otherwise; outbound `GatewayMultiplexer` connections initialize upstreams using **MCP 2025-03-26**.
 
 ---
 
@@ -96,7 +102,7 @@ Every module, SQL query, regex engine, and MCP handler in ChronoFact was audited
 - **Flexible MCP Tool Aliases:** Agents calling `chronofact_verify_claims` with `claim`, `claims`, `statement`, `text`, or `draft_text` (or `grounding_sources` / `evidence`), or calling `chronofact_memory_save` with `key`/`name` + `value`/`claim`, succeed immediately without brittle schema rejections while still returning full 4-field diagnostics when called empty.
 - **Faster $O(S \cdot T)$ Claim Verification:** `FactVerifier` now pre-lowercases and pre-computes IDF weights across grounding sources once per verification batch instead of re-allocating inside the per-claim loop, using Unicode-safe 5-character stem matching.
 - **13 Enterprise CI/CD Invariant Rules (Including Lean 4 / Coq Proof Soundness):** Added `INV-FORMAL-LEAN4-SOUNDNESS` (`sorry`, `admit`, `sorryAx`, `Admitted.`, `@[implemented_by]`, `@[extern]`), KLS spectral geometry (`arXiv:2610.01447`) verification, single-line `/* ... */` comment-prefix bypass detection, and predicate-aware deprecation checks so linters and verifiers can self-audit cleanly (`0` violations in `4.28 ms` on the 1,406-line `verifier.rs`).
-- **Full 10-Field Cryptographic Attestation & Entailed-Only Citations:** `AttestationEngine` binds audit fields into HMAC-SHA256 payloads, and `CitationMapper` attaches inline `[SRC-N]` markers strictly to `Entailed` claims.
+- **Full Cryptographic Attestation & Provenance Citations:** `AttestationEngine` binds length-prefixed audit fields into HMAC-SHA256 payloads (`CHRONOFACT-ATTESTATION:v2`), and `CitationMapper` (`build_citations` + `format_markdown_footer`) tallies `Entailed` claim counts per grounded source chunk and renders a `Verified Grounded Sources` Markdown provenance footer.
 - **Deeper Security & Multiplexer Hardening:** Strips Unicode bidirectional override characters (`U+202A`-`U+202E`, `U+2066`-`U+2069`) before prompt-injection scanning, blocks NAT64 (`64:ff9b::/96`) private IPv4 SSRF embeds, drains oversized `>16 MB` stdio frames without corrupting subsequent JSON-RPC turns, and prevents 3-way bare tool collisions across multiplexed MCP servers.
 
 ```
@@ -138,7 +144,7 @@ Every module, SQL query, regex engine, and MCP handler in ChronoFact was audited
   - LLMs have an **official knowledge cutoff** and an **actual weight freeze date** (typically 3-6 months earlier).
   - *Configurable Policy Templates*: Google DeepMind **Gemini 4 Carbon / Neon / Hydrogen** (`gemini-4-carbon`, `gemini-4-neon`, `gemini-4-hydrogen`), Gemini 3.8 Flash, OpenAI **GPT-6.3 Astra** (`gpt-6.3-astra`), GPT-6.2 Astra/Sol, GPT-6.1 Terra, GPT-6 Luna, Anthropic **Claude Mythos 5.2 / Fable 5.2 / Opus 5.5 / Sonnet 5.5 / Haiku 5.5**, xAI Grok 4.7, DeepSeek V4 Pro, Meta Llama 4, `gemini-4-argon` (Status: `Retiring Dec 15, 2026 -> use gemini-4-carbon`), and EOL pre-2026/early-2026 models (`gpt-5`, `o3`, `o1`, `gpt-4o`, `claude-3-5-sonnet`, `claude-opus-4-1`, `gemini-2.0`/`2.5`).
   - *Data-Driven Model Horizon*: The model list (ids, aliases, vendor, release / freeze / cutoff dates, status, notes) lives in [`data/model_horizon.json`](data/model_horizon.json) and is embedded into the binary at compile time (`include_str!`). Set `CHRONOFACT_MODEL_HORIZON=/path/to/model_horizon.json` (same schema) to **replace** the embedded data at startup without recompiling. If that file is missing or invalid, a `WARN` is logged and the embedded data is used (no panic).
-  - *Merge-Style Overrides*: After the base data is loaded, `CHRONOFACT_MODELS_OVERRIDE` / `CHRONOFACT_MODELS_CONFIG` / `CHRONOFACT_MODELS_JSON` (a file path or an inline JSON array of model records) and a local `chronofact_models.json` / `config/models_override.json` add or update individual models on top.
+  - *Merge-Style Overrides*: After the base data and any live-synced `~/.chronofact/model_horizon_cache.json` entries are loaded, `CHRONOFACT_MODELS_OVERRIDE` / `CHRONOFACT_MODELS_CONFIG` / `CHRONOFACT_MODELS_JSON` (a file path or an inline JSON array of model records) and an anchored user-config `chronofact_models.json` (`~/.chronofact/`, `~/.config/chronofact/`, or `%APPDATA%\chronofact\`; never loaded from an untrusted CWD) add or update individual models on top.
 * **Rust `TemporalScanner` & Clause-Scoped Vendor Attribution**:
   - Automatically identifies temporal references, semantic year markers (`2025+` vs `2024` graduated weighting), library major versions, and fast-moving entities.
   - **Clause-Scoped Multi-Vendor Attribution Guard**: Splits compound comparison prompts (`vs`, `versus`, `compared to`, `,`, `;`) into independent clauses so legitimate cross-vendor comparisons (*"Compare Claude Sonnet 5.5 vs OpenAI GPT-6 Astra"*) never trigger false vendor misattribution warnings or hijack `effective_model_id`.
@@ -156,23 +162,27 @@ Every module, SQL query, regex engine, and MCP handler in ChronoFact was audited
 * **`CodeInvariantChecker` (13-Rule `OnceLock` Pre-Compiled Enterprise Policy Engine)**:
   - Audits source code, PR diffs, formal proofs (Lean 4 / Coq), and configuration manifests across Rust, TypeScript/React, Python, Go, C/C++, Lean 4, SQL, and PowerShell using $O(1)$ `OnceLock`-cached regex automatons:
     1. `INV-SEC-RAW-SQL`: Unparameterized raw SQL string interpolation (Critical - Blocks CI).
-    2. `INV-SEC-EVAL-EXEC`: Dynamic code execution / dangerous HTML injection, including single-line block-comment prefix bypasses `/* ... */ eval()` (Critical - Blocks CI).
+    2. `INV-SEC-EVAL-EXEC`: Dynamic code execution / dangerous HTML injection, including block-comment, `--`, and Python docstring bypass defenses (Critical - Blocks CI).
     3. `INV-SEC-HARDCODED-SECRET`: Raw bearer tokens, private keys, API secrets (Critical - Blocks CI).
-    4. `INV-ARCH-DAL-LEAK`: Presentation/Controller layers directly invoking raw database connections (High).
-    5. `INV-TEMP-DEPRECATED-LIB`: Deprecated/EOL dependencies or hardcoded retired AI model identifiers (High).
-    6. `INV-SEC-SSRF-UNCHECKED`: Unvalidated external URL dispatch (Medium).
-    7. `INV-ERR-SILENT-FAIL`: Silent error swallowing / empty catch blocks (Medium).
-    8. `INV-REL-ASYNC-BLOCKING`: Blocking thread sleeps inside async execution paths (Medium).
-    9. `INV-FORMAL-LEAN4-SOUNDNESS`: Incomplete formal proof / unproved axiom escapes (`sorry`, `admit`, `sorryAx`, `Admitted.`, `@[implemented_by]`, `@[extern]`) in Lean 4 / Coq (Critical - Blocks CI).
+    4. `INV-SEC-MEMORY-UNSAFE`: Unbounded C/C++/CUDA buffer calls (`strcpy`, `sprintf`, `gets`) or unguarded Rust `transmute` / `from_utf8_unchecked` (High - Blocks CI).
+    5. `INV-SEC-PATH-TRAVERSAL`: Direct untrusted filesystem reads (scoped `+/-12`-line canonicalization window) or insecure `pickle`/`yaml.load` deserialization (High - Blocks CI).
+    6. `INV-SEC-WEAK-CRYPTO-TLS`: Disabled TLS certificate validation, JWT signature bypass, MD5/SHA1 password hashing, or `Math.random()` secrets (High - Blocks CI).
+    7. `INV-ARCH-DAL-LEAK`: Presentation/Controller layers directly invoking raw database connections (High - Blocks CI).
+    8. `INV-TEMP-DEPRECATED-LIB`: Deprecated/EOL dependencies or hardcoded retired AI model identifiers (High - Blocks CI).
+    9. `INV-TEMP-HALLUCINATED-API`: Non-existent LLM-hallucinated standard library methods across Rust, JS/TS, Python, and Go (High - Blocks CI).
+    10. `INV-SEC-SSRF-UNCHECKED`: Unvalidated external URL dispatch with `+/-12`-line allowlist scoping (Medium).
+    11. `INV-ERR-SILENT-FAIL`: Silent error swallowing / empty catch blocks (Medium).
+    12. `INV-REL-ASYNC-BLOCKING`: Blocking thread sleeps inside async execution paths (Medium).
+    13. `INV-FORMAL-LEAN4-SOUNDNESS`: Incomplete formal proof / unproved axiom escapes (`sorry`, `admit`, `sorryAx`, `Admitted.`, `@[implemented_by]`, `@[extern]`) in Lean 4 / Coq (Critical - Blocks CI).
 * **Cryptographic Attestation Engine (`AttestationEngine`)**:
   - Generates verifiable SHA-256 HMAC attestation tokens (`CHRONOFACT-ATTESTATION:v2`, length-prefixed canonical framing) binding `schema_version`, `attestation_id`, `timestamp`, `project_id`, `target_name`, `target_sha256`, `temporal_anchor`, `verdict`, `rules_evaluated`, `violations_count`, `critical_violations`, and `high_violations` for automated CI/CD pipeline gating (emits `UNSIGNED:*` unless `CHRONOFACT_ATTESTATION_KEY` is configured).
 * **Cryptographic Source Provenance**:
   - Every citation is tied to an immutable SHA-256 chunk hash with sanitized Markdown references.
 
-### 🧠 Pillar 3: 3-Tier Memory, BM25 + Temporal Decay & Post-Training Flywheel
+### 🧠 Pillar 3: 3-Tier Memory, Lexical Token Overlap + Temporal Decay & Post-Training Flywheel
 * **L1 (Working Buffer)**: In-memory sliding turn window for active conversation context.
-* **L2 (Episodic Session Ledger & KTO/DPO Post-Training Flywheel)**: SQLite database (`chronofact_memory.db`) running in Write-Ahead Logging (WAL) mode with `PRAGMA busy_timeout=5000;`. Stores immutable session turns, live drift audit logs, and full untruncated **`epistemic_trajectories`** and **`post_training_pairs`** (with Kahneman-Tversky loss-aversion weights $\lambda_{\text{U}} = 2.25$ for `UNDESIRABLE` contradictions and $\lambda_{\text{D}} = 1.0$ for `DESIRABLE` entailments).
-* **L3 (Semantic Truth Dossier)**: Persistent project invariants (`TECH_STACK`, `ARCH_RULE`, `DATA_MODEL`, `RECENT_DECISION`, and custom entity types) ranked with **BM25 + Exponential Temporal Recency Decay** ($\exp(-0.002 \cdot \Delta t_{\text{days}})$).
+* **L2 (Episodic Session Ledger & KTO/DPO Post-Training Flywheel)**: SQLite database (`chronofact_memory.db`) running in Write-Ahead Logging (WAL) mode with `PRAGMA busy_timeout=5000;` and a persistent `cost_totals_rollup` table. Stores immutable session turns, live drift audit logs, and full untruncated **`epistemic_trajectories`** and **`post_training_pairs`** (with Kahneman-Tversky loss-aversion weights $\lambda_{\text{U}} = 2.25$ for `UNDESIRABLE` contradictions and $\lambda_{\text{D}} = 1.0$ for `DESIRABLE` entailments).
+* **L3 (Semantic Truth Dossier)**: Persistent project invariants (`TECH_STACK`, `ARCHITECTURE_RULE`, `API_CONTRACT`, `DATABASE_SCHEMA`, `DATA_MODEL`, and custom entity types) sanitized via `ContentSanitizer::sanitize_memory_field` and ranked with **Weighted Lexical Token Overlap** (`+2.0` entity-name match, `+1.0` definition match, normalized by query token count) multiplied by **Exponential Temporal Recency Decay** ($\exp(-0.002 \cdot \Delta t_{\text{days}})$, bounded in $[0.85, 1.0]$).
 * **Adaptive `MemoryCalibrator`**:
   - Eliminates brittle hardcoded similarity thresholds. Provides provider-calibrated distributions for OpenAI `text-embedding-3`, BGE, Cohere, and local FastEmbed embeddings.
   - Dynamically calculates relative similarity cutoffs ($\mu + k \cdot \sigma$) using Bessel's sample variance correction ($n - 1$) and a small-sample guard ($n \le 3$) combined with an absolute baseline floor.
@@ -210,7 +220,7 @@ Self-assessed defensive engineering controls verified via automated test suite i
 
 ## 🛠️ Antigravity MCP Server Integration
 
-ChronoFact is built to run directly as an Antigravity MCP Server. It negotiates **MCP 2025-03-26** on the wire (with automatic **2024-11-05** fallback for legacy MCP clients).
+ChronoFact is built to run directly as an Antigravity MCP Server. Inbound `McpServer::handle_request` (`initialize`) answers with **MCP 2024-11-05** when the client explicitly passes `protocolVersion: "2024-11-05"` and defaults to **MCP 2025-03-26** otherwise; outbound `GatewayMultiplexer` connections initialize upstream servers with **MCP 2025-03-26**.
 
 ### MCP Configuration
 Place the following in your Antigravity or MCP client configuration (`mcp_config.json`):
@@ -247,24 +257,26 @@ Place the following in your Antigravity or MCP client configuration (`mcp_config
 
 > **Binary Isolation Guarantee**: On Windows, the runtime binary is deployed to `C:\chronofact\bin\chronofact.exe`. Antigravity communicates with this isolated executable, allowing you to run `cargo build` in `target/` without Windows file locking (`os error 5`).
 
-### Registered MCP Tools
+### Registered MCP Tools (All 16 Native Tools)
 
 | Tool Name | Parameters | Purpose |
 |:---|:---|:---|
-| `chronofact_temporal_check` | `model_id`, `query` | Calculates knowledge cutoff delta and generates temporal calibration anchor. |
-| `chronofact_ground_query` | `query`, `max_results` | Executes SSRF-safe real-time search and sanitizes retrieved HTML. |
-| `chronofact_verify_claims` | `response_text`, `sources` (optional) | Decomposes response into atomic claims and verifies against sources and deterministic invariants. Returns `grounding_sources_available`, `checked_claims_count`; unchecked claims have `confidence_score: null`, and `hallucination_risk_index` is `null` when nothing was checked. |
-| `chronofact_verify_code_invariants` | `file_path`, `content`, `custom_rules` | Audits code/diffs against 13 enterprise security, architectural, temporal & formal-proof invariants. |
-| `chronofact_attestation_generate` | `project_id`, `file_path`, `content` | Generates cryptographically signed SHA-256 HMAC invariant attestation. |
-| `chronofact_memory_save` | `project_id`, `entity_name`, `entity_type`, `definition` (all required), `version` (optional) | Saves immutable architectural invariant into L3 memory. All required fields are validated up front; one error lists every missing, blank, or non-string field. |
-| `chronofact_memory_dossier` | `project_id`, `query` (optional) | Retrieves Project Truth Dossier with Zero-Pollution Guard. |
-| `chronofact_query` | `project_id`, `model_id`, `query` | Full-cycle 4-pillar execution pipeline in a single step. |
-| `chronofact_cost_optimize` | `query`, `top_k` | Prunes irrelevant MCP tool schemas via TF-IDF cosine similarity. |
-| `chronofact_cost_metrics` | *(none)* | Returns real-time tokens saved, USD savings, and tool cache hit rates. |
-| `chronofact_expand_tool_palette` | `query_or_category` | Dynamically re-expands and recovers pruned secondary tools during multi-hop reasoning. |
-| `gateway_find_tools` | `query` | Discovers available tools across upstream multiplexed MCP servers. |
-| `gateway_call_tool` | `name`, `arguments`, `passthrough` | Proxies execution to upstream servers with mandatory security sanitization and read-only caching (`passthrough` retained for schema compatibility). |
-| `gateway_list_servers` | *(none)* | Lists active upstream servers, connection modes, and health metrics. |
+| `chronofact_temporal_check` | `query` (required), `model_id`, `compact` (optional) | Calculates knowledge cutoff delta and generates a sanitized `<chronofact_temporal_anchor>`. |
+| `chronofact_ground_query` | `query` (required), `max_results` (optional) | Executes DNS-pinned SSRF-safe real-time search with 4 MiB bounded reads and sanitizes retrieved evidence. |
+| `chronofact_verify_claims` | `response_text` (required), `sources` (optional) | Decomposes response into atomic claims and fenced code blocks, verifying against sources and deterministic invariants (`grounding_sources_available`, `checked_claims_count`, nullable `confidence_score` and `hallucination_risk_index`). |
+| `chronofact_verify_code_invariants` | `file_path`, `content` (required), `custom_rules` (optional) | Audits code/diffs against 13 enterprise security, memory-safety, architectural, temporal & formal-proof invariants. |
+| `chronofact_attestation_generate` | `project_id`, `file_path`, `content` (required), `temporal_anchor` (optional) | Generates cryptographically signed HMAC-SHA256 invariant attestation (`CHRONOFACT-ATTESTATION:v2`). |
+| `chronofact_memory_save` | `project_id`, `entity_name`, `entity_type`, `definition` (required), `version` (optional) | Rate-limits, sanitizes (`sanitize_memory_field`), and persists architectural invariants into L3 SQLite memory. |
+| `chronofact_memory_dossier` | `project_id` (required), `query` (optional) | Retrieves Project Truth Dossier with lexical + temporal-decay relevance scoring and Zero-Pollution Guard. |
+| `chronofact_memory_prune` | `project_id` (required unless `confirm_all_projects: true`), `max_rows_per_table`, `entity_id`, `stale_entity_days` (`> 0`, optional) | Runs transactional SQLite retention pruning with `cost_totals_rollup` preservation, RFC3339 stale-entity pruning, and WAL checkpoint truncation. |
+| `chronofact_query` | `project_id`, `model_id`, `query` (required) | Full-cycle 4-pillar execution pipeline in a single step. |
+| `chronofact_cost_optimize` | `query` (required), `top_k` (optional) | Prunes irrelevant MCP tool schemas via TF-IDF + subword expansion with KV cache prefix alignment. |
+| `chronofact_cost_metrics` | *(none)* | Returns cumulative tokens saved (backed by `cost_totals_rollup`), USD savings, and tool cache hit rates. |
+| `chronofact_expand_tool_palette` | `query_or_category` (required), `top_k` (optional) | Dynamically re-expands and recovers pruned secondary tools during multi-hop reasoning. |
+| `chronofact_horizon_sync` | `url` (optional; over MCP must match operator `CHRONOFACT_HORIZON_URL` or `https://openrouter.ai/api/v1/models`) | Refreshes live-synced model horizons over HTTPS while protecting curated EOL and Active policies and saving atomically to `~/.chronofact/model_horizon_cache.json`. |
+| `gateway_find_tools` | `query` (required), `top_k` (optional) | Discovers available tools across native and upstream multiplexed MCP servers via TF-IDF routing. |
+| `gateway_call_tool` | `name` (required), `arguments`, `verify_output`, `passthrough` (optional) | Proxies execution to upstream servers with mandatory `sanitize_external_json` isolation, SHA-256 read-only caching, and claim verification. |
+| `gateway_list_servers` | *(none)* | Lists configured upstream servers, transport modes, tool/resource/prompt counts, and connection health. |
 
 ---
 
@@ -285,20 +297,26 @@ chronofact check-ci --path src/main.rs --attest
 
 ---
 
-## 🌐 REST API Endpoints
+## 🌐 REST API Endpoints (All 16 Registered Routes)
 
-When running `chronofact serve --port 3030`, the following Axum HTTP API is available:
+When running `chronofact serve --port 3030` (or co-hosted by `chronofact mcp`), the loopback Axum HTTP API (`127.0.0.1:3030`) enforces strict loopback `Host` header validation, `Sec-Fetch-Site` (`same-origin` / `none`), `Origin` (`:3030` by default; `:5173` allowed only when `CHRONOFACT_ALLOW_VITE_DEV=1` or a valid `CHRONOFACT_ADMIN_TOKEN` header is sent), and `CHRONOFACT_ADMIN_TOKEN` (when set in env) across all `/api/*` routes except `/api/health`:
 
-* `GET /api/health`: Healthcheck endpoint returning server status and engine version.
-* `GET /api/models`: Model Horizon registry (cutoffs, freeze dates, vendor statuses).
-* `POST /api/temporal/check`: Evaluates query against target model horizon.
-* `POST /api/chat/epistemic`: Full-cycle epistemic chat turn with claims, citations, and memory.
-* `GET /api/memory/dossier/:project_id`: Retrieves the Markdown Project Truth Dossier.
-* `POST /api/memory/entity`: Persists an architectural entity or invariant.
-* `GET /api/drift/events`: Returns live stream of intercepted outdated knowledge events.
-* `GET /api/security/audit`: Telemetry on SSRF firewall, injection shields, and database isolation.
-* `GET /api/cost/metrics`: Real-time session metrics for tokens saved, cache hits, and USD savings.
-* `POST /api/cost/route`: Simulates TF-IDF tool routing and returns pruned schema stats.
+1. `GET /api/health`: Public healthcheck returning `status`, `service`, `version`, `git_commit`, `binary_sha256`, and `current_time`.
+2. `GET /api/models`: Model Horizon registry (cutoffs, freeze dates, vendor statuses).
+3. `POST /api/temporal/check`: Evaluates a query against a target model horizon and records a redacted drift audit event.
+4. `POST /api/research/search`: Rate-limited, DNS-pinned SSRF-validated real-time web and package/EOL grounding search.
+5. `POST /api/grounding/verify`: Extracts atomic claims from `response_text` and verifies them against supplied sources and policy invariants.
+6. `POST /api/memory/entity`: Rate-limited and sanitized L3 project entity / invariant upsert.
+7. `GET /api/memory/graph/:project_id`: Returns all L3 entities and `entity_relations` edges for `project_id`.
+8. `GET /api/memory/dossier/:project_id`: Retrieves the Markdown Project Truth Dossier (supports optional `?query=` relevance gating).
+9. `POST /api/chat/epistemic`: Full-cycle epistemic chat turn with grounding, claim verification, `CitationMapper` provenance footer, and L2/L3 memory.
+10. `GET /api/drift/events`: Returns the recent stream of intercepted outdated knowledge and drift events.
+11. `GET /api/security/audit`: Telemetry on SSRF firewall assertions, prompt-injection shield patterns, and database isolation.
+12. `GET /api/cost/metrics`: Session and cumulative SQLite (`cost_totals_rollup`) metrics for tokens saved, cache hits, and USD savings.
+13. `POST /api/cost/route`: Runs TF-IDF tool routing on candidate schemas and records token/cost savings.
+14. `GET /api/gateway/servers` & `POST /api/gateway/servers`: Lists upstream MCP server statuses (`GET`), or registers an SSRF-pinned HTTP upstream server when authenticated with `CHRONOFACT_ADMIN_TOKEN` (`POST`; stdio commands and forbidden headers rejected).
+15. `GET /api/gateway/tools`: Lists all discovered tools across connected upstream MCP servers.
+16. `POST /api/gateway/call`: Invokes an upstream MCP tool with inbound query inspection, SHA-256 read-only caching (without local FS probing on HTTP upstreams), and outbound `sanitize_external_json` wrapping.
 
 ---
 
@@ -351,7 +369,7 @@ While semantic intent boosting (+0.35) rescues idiomatic engineering commands wi
 To guarantee zero lock starvation and referential integrity under burst multi-tenant agent transactions:
 * Configured SQLite PRAGMAs: `journal_mode=WAL`, `synchronous=NORMAL`, `foreign_keys=ON`, `busy_timeout=5000`, `cache_size=-64000`, `temp_store=MEMORY`, and `wal_autocheckpoint=1000`.
 * Uses non-destructive `INSERT INTO ... ON CONFLICT(...) DO UPDATE SET` upserts across `project_entities` (L3) and `sessions` (L2) to preserve child foreign-key rows (`entity_relations`, `session_events`), with per-project session namespace isolation (`mcp-session:<project_id>`).
-* Wrapped all database read/write transactions in `with_busy_retry` using non-sleeping `Condvar::wait_timeout` exponential backoff and jitter (20ms, 40ms, 80ms, 160ms, 320ms, 640ms) handling transient `SQLITE_BUSY` and `SQLITE_LOCKED` states while passing `INV-REL-ASYNC-BLOCKING` (`check-ci`) with 0 violations.
+* Offloads synchronous SQLite operations from async HTTP and MCP handlers via `tokio::task::spawn_blocking` (`MemoryEngine::run_blocking`), pairs SQLite's native 5,000 ms `busy_timeout` with `with_busy_retry` bounded exponential backoff (`15ms`, `30ms`, `60ms`, `120ms`, `240ms`, `480ms`), executes multi-table retention prunes inside atomic SQLite `SAVEPOINT` transactions with `DateTime::parse_from_rfc3339` timestamp parsing, and archives pruned `cost_events` totals into `cost_totals_rollup` so historical savings never decrease.
 
 ---
 
@@ -379,7 +397,8 @@ Authored by an isolated blind subagent with zero access to ChronoFact source cod
 
 | Metric / Benchmark | Result | Verification Proof |
 |:---|:---:|:---|
-| **Rust Unit & Integration Tests** | **140 / 140 PASSING** | `cargo test` (8 lib unit tests + 132 integration tests across 20 suites, 0 failures) |
+| **Rust Unit & Integration Tests** | **151 / 151 PASSING** | `cargo test` (11 lib unit tests + 140 integration tests across 21 suites, 0 failures) |
+| **v1.5.1 Security Hardening & Proptest Fuzz Suite** | **8 / 8 PASSING** | Verified in `tests/v151_security_remediation_and_proptest.rs` (3 `proptest` fuzz harnesses + 5 full-stack security remediation suites) |
 | **v1.5.0 Security & Model Horizon Suite** | **4 / 4 PASSING** | Verified in `tests/v150_remediation_tests.rs` (Argon2id/DataStax guards, Dec 2026 horizon/EOL, upstream JSON sanitization, EOL invariants) |
 | **Security-by-Design & Coding-UX Regression Suite** | **11 / 11 PASSING** | Verified in `tests/security_and_ux_v142_tests.rs` (UNC/device paths, IPv6 SSRF, CORS/Host/headers, v2 attestation, comment-spoof, secret redaction, UX non-hijack) |
 | **Live Unseen Joint MCP SWE Benchmark (`N = 126`)** | **100.0% All 6 Suites / 16/16 Sec** | `scripts/joint_mcp_swe_benchmark.py` (Suite 1-5: 100.0% Acc/Prec/Rec/Spec; Suite 6: 16/16 Security Pen-Test) |
@@ -443,7 +462,7 @@ npm run build
 
 ## 📜 License & Compliance
 
-Project ChronoFact is released under the **MIT License**. Wire-compatible with Model Context Protocol (**MCP 2025-03-26**, with **2024-11-05** fallback) and modern agentic engineering standards.
+Project ChronoFact is released under the **MIT License**. Inbound `McpServer` is wire-compatible with **MCP 2025-03-26** (and responds with **MCP 2024-11-05** when a client explicitly requests `2024-11-05`), while outbound `GatewayMultiplexer` connections speak **MCP 2025-03-26**.
 ---
 
 ## Live Telemetry Lab & Infinity Tech Stack Ecosystem

@@ -210,7 +210,7 @@ async fn test_empirical_evaluation_benchmark_all_categories() {
         m4.total += 1;
         let claims = extractor.extract_claims(text);
         assert!(!claims.is_empty());
-        let rep = verifier.verify_claims(&claims, &[source.clone()]);
+        let rep = verifier.verify_claims(&claims, std::slice::from_ref(&source));
         let status = &rep.claims[0].status;
 
         if status == &expected_status {

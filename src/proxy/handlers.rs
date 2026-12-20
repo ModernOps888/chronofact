@@ -36,13 +36,42 @@ pub struct AppState {
     pub gateway: Option<Arc<tokio::sync::RwLock<crate::gateway::GatewayMultiplexer>>>,
 }
 
+fn compute_current_binary_sha256() -> &'static str {
+    static BINARY_SHA256: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    BINARY_SHA256.get_or_init(|| {
+        use sha2::{Digest, Sha256};
+        use std::io::Read;
+        let Ok(exe) = std::env::current_exe() else {
+            return "unavailable".to_string();
+        };
+        let Ok(mut file) = std::fs::File::open(exe) else {
+            return "unavailable".to_string();
+        };
+        let mut hasher = Sha256::new();
+        let mut buf = [0u8; 64 * 1024];
+        loop {
+            match file.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => hasher.update(&buf[..n]),
+                Err(_) => return "unavailable".to_string(),
+            }
+        }
+        format!("{:x}", hasher.finalize())
+    })
+}
+
 pub async fn health_check() -> impl IntoResponse {
+    let git_commit = option_env!("CHRONOFACT_GIT_COMMIT")
+        .or(option_env!("GIT_COMMIT"))
+        .unwrap_or("unknown");
     (
         StatusCode::OK,
         Json(json!({
             "status": "healthy",
             "service": "ChronoFact Epistemic Backbone",
             "version": env!("CARGO_PKG_VERSION"),
+            "git_commit": git_commit,
+            "binary_sha256": compute_current_binary_sha256(),
             "current_time": chrono::Utc::now().to_rfc3339()
         })),
     )
@@ -102,7 +131,10 @@ pub async fn check_temporal(
         intervention_type: intervention_type.to_string(),
         ground_truth_retrieved: ground_truth,
     };
-    let _ = state.memory.record_drift_event(&drift_event);
+    let _ = state
+        .memory
+        .run_blocking(move |mem| mem.record_drift_event(&drift_event))
+        .await;
 
     (StatusCode::OK, Json(analysis))
 }
@@ -140,34 +172,69 @@ pub async fn save_entity(
     State(state): State<Arc<AppState>>,
     Json(payload): Json<SaveEntityRequest>,
 ) -> Result<impl IntoResponse, (StatusCode, String)> {
-    let safe_definition = crate::security::redact_secrets(&payload.definition);
+    if !state.rate_limiter.acquire(1.0) {
+        return Err((StatusCode::TOO_MANY_REQUESTS, "Rate limit exceeded".to_string()));
+    }
+    let safe_entity_name = state.sanitizer.sanitize_memory_field(&payload.entity_name, true);
+    let safe_definition = state.sanitizer.sanitize_memory_field(&payload.definition, false);
+    if safe_entity_name.is_empty() || safe_definition.is_empty() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "entity_name and definition must be non-empty after sanitization".to_string(),
+        ));
+    }
+    let safe_entity_type = state.sanitizer.sanitize_memory_field(&payload.entity_type, true);
     let entity = ProjectEntity {
-        id: format!("{}:{}", payload.project_id, payload.entity_name.to_lowercase().replace(' ', "_")),
-        project_id: payload.project_id.clone(),
-        entity_name: payload.entity_name.clone(),
-        entity_type: payload.entity_type,
+        id: format!(
+            "{}:{}",
+            payload.project_id.trim(),
+            safe_entity_name.to_lowercase().replace(' ', "_")
+        ),
+        project_id: payload.project_id.trim().to_string(),
+        entity_name: safe_entity_name.clone(),
+        entity_type: if safe_entity_type.is_empty() {
+            "ARCHITECTURE_RULE".to_string()
+        } else {
+            safe_entity_type
+        },
         definition: safe_definition.clone(),
-        version: payload.version.unwrap_or_else(|| "1.0.0".to_string()),
+        version: payload
+            .version
+            .as_deref()
+            .map(|v| state.sanitizer.sanitize_memory_field(v, true))
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| "1.0.0".to_string()),
         updated_at: chrono::Utc::now().to_rfc3339(),
     };
+    let entity_id = entity.id.clone();
 
-    state.memory.upsert_entity(&entity).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    
-    let _ = state.memory.record_event(
-        "api-session",
-        "ENTITY_UPDATE",
-        &format!("Persisted invariant {}", payload.entity_name),
-        Some(&safe_definition),
-    );
+    state
+        .memory
+        .run_blocking(move |mem| {
+            mem.upsert_entity(&entity)?;
+            let _ = mem.record_event(
+                "api-session",
+                "ENTITY_UPDATE",
+                &format!("Persisted invariant {}", safe_entity_name),
+                Some(&safe_definition),
+            );
+            Ok(())
+        })
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
-    Ok((StatusCode::OK, Json(json!({ "status": "persisted", "entity_id": entity.id }))))
+    Ok((StatusCode::OK, Json(json!({ "status": "persisted", "entity_id": entity_id }))))
 }
 
 pub async fn get_memory_graph(
     State(state): State<Arc<AppState>>,
     Path(project_id): Path<String>,
 ) -> Result<impl IntoResponse, (StatusCode, String)> {
-    let graph = state.memory.get_project_graph(&project_id).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let graph = state
+        .memory
+        .run_blocking(move |mem| mem.get_project_graph(&project_id))
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     Ok((StatusCode::OK, Json(graph)))
 }
 
@@ -176,11 +243,18 @@ pub async fn get_dossier(
     Path(project_id): Path<String>,
     Query(params): Query<DossierQueryParams>,
 ) -> Result<impl IntoResponse, (StatusCode, String)> {
-    let dossier = if let Some(ref q) = params.query {
-        state.memory.get_relevant_dossier(&project_id, q).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
-    } else {
-        state.memory.get_dossier(&project_id).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
-    };
+    let query_opt = params.query;
+    let dossier = state
+        .memory
+        .run_blocking(move |mem| {
+            if let Some(ref q) = query_opt {
+                mem.get_relevant_dossier(&project_id, q)
+            } else {
+                mem.get_dossier(&project_id)
+            }
+        })
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     Ok((StatusCode::OK, Json(dossier)))
 }
 
@@ -202,7 +276,13 @@ pub async fn epistemic_chat(
     }
 
     // 2. Pillar 3: Retrieve Project Truth Dossier (Relevance-Gated, Zero Context Pollution)
-    let dossier = state.memory.get_relevant_dossier(&payload.project_id, &payload.user_query).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let proj_for_dossier = payload.project_id.clone();
+    let query_for_dossier = payload.user_query.clone();
+    let dossier = state
+        .memory
+        .run_blocking(move |mem| mem.get_relevant_dossier(&proj_for_dossier, &query_for_dossier))
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
     // 3. Pillar 1: Check Temporal Drift & Model Horizon
     let model = state.model_registry.lookup(&payload.model_id);
@@ -256,12 +336,6 @@ pub async fn epistemic_chat(
     // Record session turn in L2 (redacting secrets before SQLite persistence)
     let safe_query = crate::security::redact_secrets(&payload.user_query);
     let safe_answer = crate::security::redact_secrets(&final_answer);
-    let _ = state.memory.record_event(
-        "epistemic-chat",
-        "CHAT_TURN",
-        &format!("Query: {}", safe_query),
-        Some(&safe_answer),
-    );
 
     // Record Live Drift & Outdated Interception Audit Event
     let intervention_type = if !grounding_sources.is_empty() {
@@ -291,14 +365,25 @@ pub async fn epistemic_chat(
         timestamp: chrono::Utc::now().to_rfc3339(),
         project_id: payload.project_id.clone(),
         model_id: payload.model_id.clone(),
-        query: safe_query,
+        query: safe_query.clone(),
         days_post_freeze: temporal_analysis.days_post_freeze,
         temporal_risk_score: temporal_analysis.temporal_risk_score,
         outdated_topics_caught: outdated_topics,
         intervention_type: intervention_type.to_string(),
         ground_truth_retrieved: ground_truth,
     };
-    let _ = state.memory.record_drift_event(&drift_event);
+    let _ = state
+        .memory
+        .run_blocking(move |mem| {
+            let _ = mem.record_event(
+                "epistemic-chat",
+                "CHAT_TURN",
+                &format!("Query: {}", safe_query),
+                Some(&safe_answer),
+            );
+            mem.record_drift_event(&drift_event)
+        })
+        .await;
 
     Ok((
         StatusCode::OK,
@@ -318,7 +403,11 @@ pub async fn epistemic_chat(
 pub async fn get_drift_events(
     State(state): State<Arc<AppState>>,
 ) -> Result<impl IntoResponse, (StatusCode, String)> {
-    let events = state.memory.get_drift_events(20).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let events = state
+        .memory
+        .run_blocking(|mem| mem.get_drift_events(20))
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     Ok((StatusCode::OK, Json(events)))
 }
 
@@ -352,7 +441,11 @@ pub async fn get_cost_metrics(
     State(state): State<Arc<AppState>>,
 ) -> impl IntoResponse {
     let (hits, misses, entries, _hit_rate) = state.tool_cache.stats();
-    let db_totals = state.memory.get_cost_totals().unwrap_or((0, 0, 0, 0.0));
+    let db_totals = state
+        .memory
+        .run_blocking(|mem| mem.get_cost_totals())
+        .await
+        .unwrap_or((0, 0, 0, 0.0));
     let metrics = state.cost_tracker.get_metrics_with_db(db_totals, hits, misses, entries);
     (StatusCode::OK, Json(metrics))
 }
@@ -382,7 +475,12 @@ pub async fn route_tools(
     state.cost_tracker.record_savings(result.pruned_tools, result.tokens_saved);
     let cost_usd = (result.tokens_saved as f64 * 0.000003 * 10000.0).round() / 10000.0;
     let safe_query = crate::security::redact_secrets(&payload.query);
-    let _ = state.memory.record_cost_event(&safe_query, result.pruned_tools, result.tokens_saved, cost_usd);
+    let pruned_tools = result.pruned_tools;
+    let tokens_saved = result.tokens_saved;
+    let _ = state
+        .memory
+        .run_blocking(move |mem| mem.record_cost_event(&safe_query, pruned_tools, tokens_saved, cost_usd))
+        .await;
     (StatusCode::OK, Json(result))
 }
 
@@ -425,7 +523,7 @@ pub async fn list_gateway_tools(
     }
 }
 
-fn ct_eq_bytes(a: &[u8], b: &[u8]) -> bool {
+pub(crate) fn ct_eq_bytes(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
     }
@@ -434,6 +532,69 @@ fn ct_eq_bytes(a: &[u8], b: &[u8]) -> bool {
         diff |= x ^ y;
     }
     diff == 0
+}
+
+pub(crate) fn configured_admin_token() -> Option<String> {
+    std::env::var("CHRONOFACT_ADMIN_TOKEN")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+pub(crate) fn has_valid_admin_token_header(headers: &HeaderMap) -> bool {
+    let Some(expected) = configured_admin_token() else {
+        return false;
+    };
+    let provided = headers
+        .get("x-chronofact-token")
+        .and_then(|v| v.to_str().ok())
+        .or_else(|| {
+            headers
+                .get(header::AUTHORIZATION)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|s| s.strip_prefix("Bearer "))
+        })
+        .unwrap_or("");
+    ct_eq_bytes(provided.as_bytes(), expected.as_bytes())
+}
+
+pub(crate) fn is_vite_dev_origin_enabled() -> bool {
+    std::env::var("CHRONOFACT_ALLOW_VITE_DEV")
+        .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+        .unwrap_or(false)
+}
+
+/// Validates HTTP `Origin` headers for ChronoFact's loopback `:3030` API.
+/// By default ONLY `:3030` (or the bound listener port) is permitted; `:5173` (Vite dev server)
+/// is permitted ONLY when `CHRONOFACT_ALLOW_VITE_DEV=1` or a valid `CHRONOFACT_ADMIN_TOKEN` header is sent.
+pub(crate) fn is_allowed_cockpit_origin(
+    origin_raw: &str,
+    headers: &HeaderMap,
+    bound_port: u16,
+) -> bool {
+    let Ok(parsed) = url::Url::parse(origin_raw) else {
+        return false;
+    };
+    if parsed.scheme() != "http" || !parsed.username().is_empty() || parsed.password().is_some() {
+        return false;
+    }
+    let host_ok = matches!(
+        parsed.host_str(),
+        Some("localhost") | Some("127.0.0.1") | Some("[::1]")
+    );
+    if !host_ok {
+        return false;
+    }
+    let Some(port) = parsed.port() else {
+        return false;
+    };
+    if port == 3030 || (bound_port != 0 && port == bound_port) {
+        return true;
+    }
+    if port == 5173 {
+        return is_vite_dev_origin_enabled() || has_valid_admin_token_header(headers);
+    }
+    false
 }
 
 fn verify_gateway_http_guard(
@@ -449,16 +610,9 @@ fn verify_gateway_http_guard(
             ));
         }
     }
-    // 2. If Origin is present, restrict strictly to ChronoFact's own UI/API origins (:5173 / :3030)
+    // 2. If Origin is present, restrict strictly to `:3030` (and `:5173` ONLY when CHRONOFACT_ALLOW_VITE_DEV=1 or valid admin token)
     if let Some(origin) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) {
-        let allowed = matches!(
-            origin.trim(),
-            "http://127.0.0.1:5173"
-                | "http://localhost:5173"
-                | "http://127.0.0.1:3030"
-                | "http://localhost:3030"
-        );
-        if !allowed {
+        if !is_allowed_cockpit_origin(origin.trim(), headers, 3030) {
             return Err((
                 StatusCode::FORBIDDEN,
                 "Untrusted Origin rejected by ChronoFact gateway policy".to_string(),
@@ -466,50 +620,25 @@ fn verify_gateway_http_guard(
         }
     }
     // 3. Require explicit CHRONOFACT_ADMIN_TOKEN on privileged dynamic server registration (fail-closed)
-    let env_token = std::env::var("CHRONOFACT_ADMIN_TOKEN")
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty());
+    let env_token = configured_admin_token();
     if require_admin_token {
-        let Some(expected) = env_token else {
+        if env_token.is_none() {
             return Err((
                 StatusCode::FORBIDDEN,
                 "Dynamic HTTP gateway registration is disabled unless CHRONOFACT_ADMIN_TOKEN is configured. Configure upstream MCP servers in static servers.json instead.".to_string(),
             ));
         };
-        let provided = headers
-            .get("x-chronofact-token")
-            .and_then(|v| v.to_str().ok())
-            .or_else(|| {
-                headers
-                    .get(header::AUTHORIZATION)
-                    .and_then(|v| v.to_str().ok())
-                    .and_then(|s| s.strip_prefix("Bearer "))
-            })
-            .unwrap_or("");
-        if !ct_eq_bytes(provided.as_bytes(), expected.as_bytes()) {
+        if !has_valid_admin_token_header(headers) {
             return Err((
                 StatusCode::UNAUTHORIZED,
                 "Missing or invalid X-ChronoFact-Token / Bearer token".to_string(),
             ));
         }
-    } else if let Some(expected) = env_token {
-        let provided = headers
-            .get("x-chronofact-token")
-            .and_then(|v| v.to_str().ok())
-            .or_else(|| {
-                headers
-                    .get(header::AUTHORIZATION)
-                    .and_then(|v| v.to_str().ok())
-                    .and_then(|s| s.strip_prefix("Bearer "))
-            })
-            .unwrap_or("");
-        if !ct_eq_bytes(provided.as_bytes(), expected.as_bytes()) {
-            return Err((
-                StatusCode::UNAUTHORIZED,
-                "Missing or invalid X-ChronoFact-Token / Bearer token".to_string(),
-            ));
-        }
+    } else if env_token.is_some() && !has_valid_admin_token_header(headers) {
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            "Missing or invalid X-ChronoFact-Token / Bearer token".to_string(),
+        ));
     }
     Ok(())
 }
@@ -534,21 +663,22 @@ pub async fn call_gateway_tool(
         return Err((StatusCode::BAD_REQUEST, format!("Security shield rejected parameters: {:?}", threats)));
     }
 
-    let (is_read_only, canonical_name, server_name) = {
+    let (is_read_only, canonical_name, server_name, is_http_upstream) = {
         let gw_guard = gw.read().await;
         let ro = gw_guard.get_tool_definition(&payload.name).map(|t| t.is_read_only()).unwrap_or(false);
         let srv = gw_guard.find_tool_server(&payload.name).unwrap_or_else(|| "default".to_string());
+        let is_http = gw_guard.is_http_server(&srv);
         let canonical = if let Some(server) = gw_guard.find_tool_server(&payload.name) {
             let bare = payload.name.split_once('/').map(|(_, b)| b).unwrap_or(&payload.name);
             format!("{}/{}", server, bare)
         } else {
             payload.name.clone()
         };
-        (ro, canonical, srv)
+        (ro, canonical, srv, is_http)
     };
 
     if is_read_only {
-        if let Some(cached) = state.tool_cache.get(&canonical_name, &args_val) {
+        if let Some(cached) = state.tool_cache.get_with_fs_probe(&canonical_name, &args_val, !is_http_upstream) {
             if is_passthrough {
                 return Ok((StatusCode::OK, Json(cached)));
             } else {
@@ -590,7 +720,9 @@ pub async fn call_gateway_tool(
         .sanitize_external_json(raw_result, &format!("gateway://{}", canonical_name));
 
     if is_read_only {
-        state.tool_cache.put(&canonical_name, &args_val, result.clone());
+        state
+            .tool_cache
+            .put_with_fs_probe(&canonical_name, &args_val, result.clone(), !is_http_upstream);
     } else {
         state.tool_cache.invalidate_server(&server_name);
     }
@@ -655,6 +787,8 @@ pub async fn register_gateway_server(
         ));
     }
     if let Some(ref hdrs) = payload.headers {
+        crate::gateway::multiplexer::validate_custom_headers(hdrs)
+            .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
         for (k, v) in hdrs {
             if contains_env_interpolation(k) || contains_env_interpolation(v) {
                 return Err((
@@ -684,7 +818,7 @@ pub async fn register_gateway_server(
     };
     {
         let mut gw_guard = gw.write().await;
-        gw_guard.commit_discovered_server(config, tools, resources, prompts, connected);
+        gw_guard.commit_untrusted_discovered_server(config, tools, resources, prompts, connected);
     }
 
     Ok((StatusCode::OK, Json(json!({

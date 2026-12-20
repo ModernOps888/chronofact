@@ -5,6 +5,7 @@
 //! relying on static regexes or scraping fragile HTML search results.
 
 use super::extractor::SourceChunk;
+use crate::security::{read_response_bytes_bounded, SafeSsrfDnsResolver};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -13,6 +14,7 @@ use tokio::sync::RwLock;
 
 const CACHE_TTL: Duration = Duration::from_secs(3600); // 1 hour memory TTL
 const MAX_REGISTRY_CANDIDATES: usize = 4;
+const MAX_PACKAGE_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 
 /// Curated query-token -> (registry package name, ecosystem). Aliases map to the real package
 /// name (e.g. "tailwind" -> "tailwindcss"). Extend deliberately; do not replace with a wordlist probe.
@@ -197,9 +199,10 @@ impl PackageRegistryClient {
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(6))
             .redirect(reqwest::redirect::Policy::none())
-            .user_agent("ChronoFact/0.1.0 (https://github.com/ModernOps888/chronofact)")
+            .dns_resolver(Arc::new(SafeSsrfDnsResolver))
+            .user_agent("ChronoFact/1.5.1 (https://github.com/ModernOps888/chronofact)")
             .build()
-            .unwrap_or_default();
+            .expect("Failed building SSRF-pinned PackageRegistryClient HTTP client");
 
         Self {
             client,
@@ -221,7 +224,8 @@ impl PackageRegistryClient {
             return Err(format!("crates.io returned status {}", resp.status()));
         }
 
-        let body: serde_json::Value = resp.json().await.map_err(|e| e.to_string())?;
+        let bytes = read_response_bytes_bounded(resp, MAX_PACKAGE_RESPONSE_BYTES).await?;
+        let body: serde_json::Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
         let crate_obj = body.get("crate").ok_or_else(|| "Missing 'crate' object".to_string())?;
 
         // Prefer the newest stable release over a pre-release `max_version`.
@@ -285,7 +289,8 @@ impl PackageRegistryClient {
             return Err(format!("npm returned status {}", resp.status()));
         }
 
-        let body: serde_json::Value = resp.json().await.map_err(|e| e.to_string())?;
+        let bytes = read_response_bytes_bounded(resp, MAX_PACKAGE_RESPONSE_BYTES).await?;
+        let body: serde_json::Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
 
         let latest_version = body
             .get("version")
@@ -351,7 +356,8 @@ impl PackageRegistryClient {
             return Err(format!("PyPI returned status {}", resp.status()));
         }
 
-        let body: serde_json::Value = resp.json().await.map_err(|e| e.to_string())?;
+        let bytes = read_response_bytes_bounded(resp, MAX_PACKAGE_RESPONSE_BYTES).await?;
+        let body: serde_json::Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
         let info = body.get("info").ok_or_else(|| "Missing 'info' object".to_string())?;
 
         let latest_version = info
@@ -460,7 +466,7 @@ impl PackageRegistryClient {
                 && n.len() >= 2
                 && n.len() <= 64
                 && n.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '_' | '-' | '/' | '@'))
-                && n.chars().next().map_or(false, |c| c.is_ascii_alphanumeric() || c == '@');
+                && n.chars().next().is_some_and(|c| c.is_ascii_alphanumeric() || c == '@');
             if !ok_chars {
                 return false;
             }
@@ -578,7 +584,8 @@ impl PackageRegistryClient {
         if !resp.status().is_success() {
             return None;
         }
-        let v: serde_json::Value = resp.json().await.ok()?;
+        let bytes = read_response_bytes_bounded(resp, MAX_PACKAGE_RESPONSE_BYTES).await.ok()?;
+        let v: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
         v.get("publishedAt")?.as_str().map(|s| s.chars().take(10).collect())
     }
 

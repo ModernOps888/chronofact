@@ -56,7 +56,7 @@ fn test_tfidf_tool_routing_prunes_irrelevant_tools_and_saves_tokens() {
     let search_query = "Search online documentation for the latest release notes";
     let result = router.route(search_query, &tools, 2, None);
 
-    assert!(result.selected_tools.len() >= 1 && result.selected_tools.len() <= 2);
+    assert!(!result.selected_tools.is_empty() && result.selected_tools.len() <= 2);
     // The top selected tool must be search_web
     let top_tool = &result.selected_tools[0].tool.name;
     assert_eq!(top_tool, "search_web");
@@ -193,7 +193,7 @@ fn test_memory_calibrator_percentile_ranking() {
 
     let scores = vec![0.10, 0.35, 0.50, 0.72, 0.88, 0.95];
     let p70 = MemoryCalibrator::calculate_percentile_threshold(&scores, 0.70);
-    assert!(p70 >= 0.70 && p70 <= 0.88);
+    assert!((0.70..=0.88).contains(&p70));
 
     let items = vec![
         ("item_1", 0.10),
