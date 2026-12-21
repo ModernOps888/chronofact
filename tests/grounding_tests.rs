@@ -134,3 +134,51 @@ fn test_concessive_clause_ambiguity_triage() {
     );
 }
 
+#[test]
+fn test_authoritative_registry_supersedes_stale_blog_and_is_order_invariant() {
+    let extractor = ClaimExtractor::new();
+    let verifier = FactVerifier::new();
+
+    let reg = SourceChunk {
+        id: "REG-CARGO-tokio".to_string(),
+        title: "Verified crates.io Registry: tokio v1.54".to_string(),
+        url: "https://crates.io/crates/tokio".to_string(),
+        content: "Tokio runtime latest stable release is version 1.54 on crates.io.".to_string(),
+        integrity_hash: "h_reg".to_string(),
+        is_sanitized: true,
+    };
+    let stale_blog = SourceChunk {
+        id: "SRC-BLOG-OLD".to_string(),
+        title: "Old 2024 Blog Post".to_string(),
+        url: "https://blog.example.org/tokio-old".to_string(),
+        content: "Tokio runtime latest stable release is version 1.38 on crates.io.".to_string(),
+        integrity_hash: "h_blog".to_string(),
+        is_sanitized: true,
+    };
+
+    // 1. True claim matching Tier-3 registry must remain Entailed in BOTH orderings ([REG, BLOG] and [BLOG, REG])
+    let true_claims = extractor.extract_claims("Tokio runtime latest stable release is version 1.54 on crates.io.");
+    let rep_a = verifier.verify_claims(&true_claims, &[reg.clone(), stale_blog.clone()]);
+    let rep_b = verifier.verify_claims(&true_claims, &[stale_blog.clone(), reg.clone()]);
+    assert_eq!(rep_a.claims[0].status, VerificationStatus::Entailed);
+    assert_eq!(rep_b.claims[0].status, VerificationStatus::Entailed);
+    assert!(rep_a.claims[0].rationale.contains("AUTHORITATIVE PRECEDENCE"));
+
+    // 2. False claim matching stale Tier-1 blog must STILL be Contradicted by Tier-3 registry
+    let false_claims = extractor.extract_claims("Tokio runtime latest stable release is version 1.38 on crates.io.");
+    let rep_false = verifier.verify_claims(&false_claims, &[stale_blog.clone(), reg.clone()]);
+    assert_eq!(rep_false.claims[0].status, VerificationStatus::Contradicted);
+
+    // 3. Equal-tier conflict (two Tier-1 web sources) must STILL fail closed to Contradicted
+    let web_new = SourceChunk {
+        id: "SRC-1".to_string(),
+        title: "Doc A".to_string(),
+        url: "https://docs-a.example.org/tokio".to_string(),
+        content: reg.content.clone(),
+        integrity_hash: "h_a".to_string(),
+        is_sanitized: true,
+    };
+    let rep_equal = verifier.verify_claims(&true_claims, &[web_new, stale_blog]);
+    assert_eq!(rep_equal.claims[0].status, VerificationStatus::Contradicted);
+}
+

@@ -711,6 +711,8 @@ impl FactVerifier {
         let mut contradiction_detected = false;
         let mut contradiction_source = String::new();
         let mut contradiction_rationale = String::new();
+        let mut max_contradiction_tier: u8 = 0;
+        let mut best_authoritative_entail: Option<(u8, f32, String)> = None;
         let mut concessive_source_found = false;
 
         let negations = [
@@ -851,17 +853,20 @@ impl FactVerifier {
                 concessive_source_found = true;
             }
 
+            let src_tier = source_authority_tier(source);
+            let mut src_contradicts = false;
+            let mut src_contradiction_rationale = String::new();
+
             // Claim asserts support/availability while a claim-relevant source clause asserts deprecation/removal
             if claim_asserts_support && !claim_negated {
                 'neg: for cl in &src_clauses {
                     if negations.iter().any(|neg| has_word_phrase(cl, neg)) {
                         let (m, r) = clause_overlap(&claim_norm, cl);
                         if m >= 2 && r >= 0.34 {
-                            contradiction_detected = true;
-                            contradiction_source = source.id.clone();
-                            contradiction_rationale = format!(
+                            src_contradicts = true;
+                            src_contradiction_rationale = format!(
                                 "Potential contradiction identified with source {}: contradictory status detected",
-                                contradiction_source
+                                source.id
                             );
                             break 'neg;
                         }
@@ -890,11 +895,10 @@ impl FactVerifier {
                         (same_scope && m >= 1) || (m >= 2 && r >= 0.40)
                     });
                     if hit {
-                        contradiction_detected = true;
-                        contradiction_source = source.id.clone();
-                        contradiction_rationale = format!(
+                        src_contradicts = true;
+                        src_contradiction_rationale = format!(
                             "Semantic scope inversion (Polarity inversion antonym detected): claim asserts '{}' whereas source {} asserts '{}' in overlapping scope",
-                            claim_term, contradiction_source, source_term
+                            claim_term, source.id, source_term
                         );
                         break;
                     }
@@ -904,15 +908,14 @@ impl FactVerifier {
             // Clause-level polarity check: a source clause that closely overlaps the claim but
             // carries the opposite negation polarity ("does not support", "ripped out", "replaced")
             // contradicts it, even when the claim has no explicit support/availability verb.
-            if !contradiction_detected
+            if !src_contradicts
                 && !concessive_applies
                 && polarity_mismatch_clause(&src_clauses, &claim_norm, claim_negated)
             {
-                contradiction_detected = true;
-                contradiction_source = source.id.clone();
-                contradiction_rationale = format!(
+                src_contradicts = true;
+                src_contradiction_rationale = format!(
                     "Negation polarity mismatch: a clause in source {} overlapping the claim asserts the opposite polarity (negated vs affirmed)",
-                    contradiction_source
+                    source.id
                 );
             }
 
@@ -924,7 +927,7 @@ impl FactVerifier {
                 .iter()
                 .filter(|n| !has_word_phrase(source_lower, n) && !src_words.contains(*n))
                 .collect();
-            if !contradiction_detected
+            if !src_contradicts
                 && !concessive_applies
                 && !claim_negated
                 && !unmatched_claim_nums.is_empty()
@@ -939,20 +942,62 @@ impl FactVerifier {
                             .filter(|n| !claim_nums.contains(*n))
                             .collect();
                         if !unmatched_cl_nums.is_empty() {
-                            contradiction_detected = true;
-                            contradiction_source = source.id.clone();
-                            contradiction_rationale = format!(
+                            src_contradicts = true;
+                            src_contradiction_rationale = format!(
                                 "Numeric/version conflict with source {}: claim specifies {:?} whereas grounded clause specifies {:?}",
-                                contradiction_source, unmatched_claim_nums, unmatched_cl_nums
+                                source.id, unmatched_claim_nums, unmatched_cl_nums
                             );
                             break;
                         }
                     }
                 }
             }
+
+            if src_contradicts {
+                if !contradiction_detected || src_tier >= max_contradiction_tier {
+                    contradiction_source = source.id.clone();
+                    contradiction_rationale = src_contradiction_rationale;
+                }
+                contradiction_detected = true;
+                max_contradiction_tier = max_contradiction_tier.max(src_tier);
+            } else if src_tier >= 2
+                && overlap_ratio >= 0.60
+                && !concessive_applies
+                && unmatched_claim_nums.is_empty()
+            {
+                let replace = match best_authoritative_entail {
+                    None => true,
+                    Some((prev_tier, prev_ov, _)) => {
+                        src_tier > prev_tier || (src_tier == prev_tier && overlap_ratio > prev_ov)
+                    }
+                };
+                if replace {
+                    best_authoritative_entail = Some((src_tier, overlap_ratio, source.id.clone()));
+                }
+            }
         }
 
         if contradiction_detected {
+            if let Some((auth_tier, auth_overlap, auth_id)) = best_authoritative_entail {
+                if auth_tier > max_contradiction_tier {
+                    let raw_conf = 0.85 + (auth_overlap * 0.15).min(0.15);
+                    let calibrated =
+                        NeuralNliCalibrator::calibrate_confidence(raw_conf, 0.85).max(raw_conf);
+                    return (
+                        VerificationStatus::Entailed,
+                        Some(calibrated),
+                        vec![auth_id.clone()],
+                        format!(
+                            "AUTHORITATIVE PRECEDENCE: Higher-tier registry/standards source {} (tier {}) corroborated claim ({:.0}% match), superseding lower-tier conflicting source {} (tier {})",
+                            auth_id,
+                            auth_tier,
+                            auth_overlap * 100.0,
+                            contradiction_source,
+                            max_contradiction_tier
+                        ),
+                    );
+                }
+            }
             (
                 VerificationStatus::Contradicted,
                 Some(0.15),
@@ -1004,6 +1049,44 @@ impl FactVerifier {
             )
         }
     }
+}
+
+/// Ranks external `SourceChunk` provenance authority so official package/lifecycle registries
+/// (`REG-*`, `EOL-*`, `crates.io`, `pypi.org`, `npmjs.com`, `endoflife.date`) and formal RFC/CVE
+/// standards supersede stale lower-tier web/blog snippets when conflicting sources are retrieved,
+/// while same-tier or higher-tier contradictions continue to fail closed.
+fn source_authority_tier(src: &SourceChunk) -> u8 {
+    let id_up = src.id.trim().to_ascii_uppercase();
+    if id_up.starts_with("REG-") || id_up.starts_with("EOL-") {
+        return 3;
+    }
+    if let Ok(parsed) = url::Url::parse(src.url.trim()) {
+        if let Some(host) = parsed.host_str() {
+            let h = host.trim_end_matches('.').to_ascii_lowercase();
+            if matches!(
+                h.as_str(),
+                "crates.io"
+                    | "pypi.org"
+                    | "www.npmjs.com"
+                    | "registry.npmjs.org"
+                    | "endoflife.date"
+            ) {
+                return 3;
+            }
+            if matches!(
+                h.as_str(),
+                "rfc-editor.org"
+                    | "www.rfc-editor.org"
+                    | "datatracker.ietf.org"
+                    | "nvd.nist.gov"
+                    | "cve.org"
+                    | "www.cve.org"
+            ) {
+                return 2;
+            }
+        }
+    }
+    1
 }
 
 /// Extracts port numbers explicitly bound to port/listener predicates, ignoring version numbers

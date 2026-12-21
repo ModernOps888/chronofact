@@ -1,13 +1,17 @@
 # ⚡ Project ChronoFact: The 4-Pillar Epistemic AI Backbone
 > **A High-Performance Rust Microservice, MCP Server, and React 19 Cockpit Combating Model Training Freezes, Hallucinations, Cross-Session Amnesia, and Token Cost Bleed.**
 
-[![Release: v1.5.1](https://img.shields.io/badge/release-v1.5.1-emerald.svg)](https://github.com/ModernOps888/chronofact/releases/tag/v1.5.1)
+[![Release: v1.5.2](https://img.shields.io/badge/release-v1.5.2-emerald.svg)](https://github.com/ModernOps888/chronofact/releases/tag/v1.5.2)
 [![Rust 1.80+](https://img.shields.io/badge/rust-1.80%2B-orange.svg)](https://www.rust-lang.org)
-[![CI Tests: 151/151 Passed](https://img.shields.io/badge/ci%20tests-151%2F151%20passed-brightgreen.svg)](https://github.com/ModernOps888/chronofact/actions)
+[![CI Tests: 158/158 Passed](https://img.shields.io/badge/ci%20tests-158%2F158%20passed-brightgreen.svg)](https://github.com/ModernOps888/chronofact/actions)
 [![Security: Self-Assessed](https://img.shields.io/badge/security-self--assessed%20controls-blue.svg)](docs/SECURITY_AUDIT.md)
 [![MCP Protocol v1](https://img.shields.io/badge/mcp-compliant-purple.svg)](https://modelcontextprotocol.io)
 
 ---
+
+## What's New in v1.5.2 (Dec 21, 2026 Source Authority Tiering & Order-Invariant FactVerifier)
+
+- **3-Tier Authoritative Source Ranking & Order-Invariant Multi-Source Verification (`src/grounding/verifier.rs`, `tests/grounding_tests.rs`)**: Added deterministic authority tiering (`Tier 3`: `REG-*`/`EOL-*`, `crates.io`, `pypi.org`, `npmjs.com`, `endoflife.date`; `Tier 2`: `rfc-editor.org`, `datatracker.ietf.org`, `nvd.nist.gov`, `cve.org`; `Tier 1`: generic web sources) and per-source contradiction scoping so authoritative package registries and EOL feeds deterministically supersede stale lower-tier blog version conflicts regardless of source array order, while same-or-higher-tier contradictions remain fail-closed (`158/158` tests passing).
 
 ## What's New in v1.5.1 (Dec 20, 2026 Security Hardening, Horizon Refresh & Proptest Fuzzing)
 
