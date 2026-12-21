@@ -473,5 +473,6 @@ Project ChronoFact is released under the **MIT License**. Inbound `McpServer` is
 
 - **ChronoFact Interactive Telemetry Lab & Benchmarks:** [https://infinitytechstack.uk/chronofact](https://infinitytechstack.uk/chronofact)
 - **Companion Anti-Sycophancy Gateway (Project SPINE):** [https://infinitytechstack.uk/spine](https://infinitytechstack.uk/spine)
+- **Optional Zero-Coupling 3-Pillar Orchestrator (Triad Gate):** [https://github.com/ModernOps888/triad-gate](https://github.com/ModernOps888/triad-gate)
 - **Free MCP Academy (2026-07-28 Spec):** [https://infinitytechstack.uk/mcp](https://infinitytechstack.uk/mcp)
 - **Full Systems Portfolio:** [https://infinitytechstack.uk/consulting](https://infinitytechstack.uk/consulting)
