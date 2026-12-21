@@ -434,7 +434,18 @@ Authored by an isolated blind subagent with zero access to ChronoFact source cod
 
 ## 🚀 Quickstart & Usage
 
-### 1. Compile the Isolated Release Binary
+### 0. One-Command Binary Install (MCP Server & CLI, Zero Rust/MSVC Required on Windows)
+```powershell
+# Windows (PowerShell, fail-closed SHA-256 verified prebuilt binary with bundled SQLite & model horizon)
+$p="$env:TEMP\chronofact-install.ps1"; irm https://github.com/ModernOps888/chronofact/releases/latest/download/install.ps1 -OutFile $p; powershell -ExecutionPolicy Bypass -File $p; Remove-Item $p -Force
+```
+
+```bash
+# Linux / macOS (uses prebuilt release binary when published, or falls back to Cargo)
+f="$(mktemp)" && curl -fsSL https://github.com/ModernOps888/chronofact/releases/latest/download/install.sh -o "$f" && sh "$f"; rm -f "$f"
+```
+
+### 1. Or Compile the Isolated Release Binary from Source
 ```powershell
 cargo build --release
 Copy-Item -Path "target\release\chronofact.exe" -Destination "bin\chronofact.exe" -Force
@@ -472,7 +483,8 @@ Project ChronoFact is released under the **MIT License**. Inbound `McpServer` is
 ## Live Telemetry Lab & Infinity Tech Stack Ecosystem
 
 - **ChronoFact Interactive Telemetry Lab & Benchmarks:** [https://infinitytechstack.uk/chronofact](https://infinitytechstack.uk/chronofact)
-- **Companion Anti-Sycophancy Gateway (Project SPINE):** [https://infinitytechstack.uk/spine](https://infinitytechstack.uk/spine)
+- **Companion Anti-Sycophancy Gateway (Project SPINE):** [https://infinitytechstack.uk/spine](https://infinitytechstack.uk/spine) ([GitHub](https://github.com/ModernOps888/spine))
+- **Companion Deterministic Code & Autopoisoning Verifier (Custodian Seal):** [https://infinitytechstack.uk/custodian-seal](https://infinitytechstack.uk/custodian-seal) ([GitHub](https://github.com/ModernOps888/custodian-seal))
 - **Optional Zero-Coupling 3-Pillar Orchestrator (Triad Gate):** [https://github.com/ModernOps888/triad-gate](https://github.com/ModernOps888/triad-gate)
 - **Free MCP Academy (2026-07-28 Spec):** [https://infinitytechstack.uk/mcp](https://infinitytechstack.uk/mcp)
 - **Full Systems Portfolio:** [https://infinitytechstack.uk/consulting](https://infinitytechstack.uk/consulting)

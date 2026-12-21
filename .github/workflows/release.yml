@@ -1,0 +1,119 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-latest
+            artifact: chronofact-linux-x86_64
+          - target: x86_64-apple-darwin
+            os: macos-latest
+            artifact: chronofact-macos-x86_64
+          - target: aarch64-apple-darwin
+            os: macos-latest
+            artifact: chronofact-macos-aarch64
+          - target: x86_64-pc-windows-msvc
+            os: windows-latest
+            artifact: chronofact-windows-x86_64.exe
+
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Run tests
+        run: cargo test --locked
+
+      - name: Build release binary
+        env:
+          RUSTFLAGS: -C strip=symbols --remap-path-prefix=${{ github.workspace }}=/src --remap-path-prefix=${{ runner.temp }}=/tmp
+        run: cargo build --release --locked --target ${{ matrix.target }}
+
+      - name: Rename binary (Unix)
+        if: runner.os != 'Windows'
+        run: cp target/${{ matrix.target }}/release/chronofact ${{ matrix.artifact }}
+
+      - name: Rename binary (Windows)
+        if: runner.os == 'Windows'
+        run: cp target/${{ matrix.target }}/release/chronofact.exe ${{ matrix.artifact }}
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: ${{ matrix.artifact }}
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Stage installer scripts and SHA-256 checksums
+        run: |
+          cp install.sh install.ps1 artifacts/
+          cd artifacts
+          sha256sum chronofact-* install.sh install.ps1 > checksums.txt
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: ChronoFact ${{ github.ref_name }}
+          generate_release_notes: true
+          body: |
+            ## Project ChronoFact ${{ github.ref_name }}
+
+            **4-Pillar Epistemic AI Backbone & MCP Server**
+
+            See [CHANGELOG.md](https://github.com/ModernOps888/chronofact/blob/master/CHANGELOG.md) for full release notes.
+
+            ### One-Command Install
+
+            ```powershell
+            # Windows (PowerShell)
+            $p="$env:TEMP\chronofact-install.ps1"; irm https://github.com/ModernOps888/chronofact/releases/download/${{ github.ref_name }}/install.ps1 -OutFile $p; powershell -ExecutionPolicy Bypass -File $p; Remove-Item $p -Force
+            ```
+
+            ```bash
+            # Linux / macOS
+            f="$(mktemp)" && curl -fsSL https://github.com/ModernOps888/chronofact/releases/download/${{ github.ref_name }}/install.sh -o "$f" && sh "$f"; rm -f "$f"
+            ```
+
+            ### Downloads
+
+            | Platform | Binary |
+            |----------|--------|
+            | Linux (x86_64) | `chronofact-linux-x86_64` |
+            | macOS (Intel) | `chronofact-macos-x86_64` |
+            | macOS (Apple Silicon) | `chronofact-macos-aarch64` |
+            | Windows (x86_64) | `chronofact-windows-x86_64.exe` |
+            | Checksums | `checksums.txt` |
+          files: |
+            artifacts/*
+          draft: false
+          prerelease: false
