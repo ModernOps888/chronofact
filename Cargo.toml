@@ -1,6 +1,6 @@
 [package]
 name = "chronofact"
-version = "1.5.2"
+version = "1.5.3"
 edition = "2021"
 description = "Epistemic AI Backbone: Combating Knowledge Cutoff, Hallucination, and Cross-Session Amnesia"
 authors = ["ChronoFact Team"]
@@ -42,6 +42,20 @@ anyhow = "1.0"
 tokio-test = "0.4"
 tempfile = "3.14"
 proptest = "1"
+
+# Anti-bloat profiles: keep full file/line panic backtraces for ChronoFact while stripping
+# 100+ MB per-binary dependency CodeView/PDB debug symbols on Windows MSVC builds.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+[profile.test]
+debug = "line-tables-only"
+
+[profile.release]
+strip = "symbols"
 
 [lints.rust]
 unsafe_code = "forbid"

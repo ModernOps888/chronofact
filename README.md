@@ -1,13 +1,19 @@
 # ⚡ Project ChronoFact: The 4-Pillar Epistemic AI Backbone
 > **A High-Performance Rust Microservice, MCP Server, and React 19 Cockpit Combating Model Training Freezes, Hallucinations, Cross-Session Amnesia, and Token Cost Bleed.**
 
-[![Release: v1.5.2](https://img.shields.io/badge/release-v1.5.2-emerald.svg)](https://github.com/ModernOps888/chronofact/releases/tag/v1.5.2)
+[![Release: v1.5.3](https://img.shields.io/badge/release-v1.5.3-emerald.svg)](https://github.com/ModernOps888/chronofact/releases/tag/v1.5.3)
 [![Rust 1.80+](https://img.shields.io/badge/rust-1.80%2B-orange.svg)](https://www.rust-lang.org)
-[![CI Tests: 158/158 Passed](https://img.shields.io/badge/ci%20tests-158%2F158%20passed-brightgreen.svg)](https://github.com/ModernOps888/chronofact/actions)
+[![CI Tests: 159/159 Passed](https://img.shields.io/badge/ci%20tests-159%2F159%20passed-brightgreen.svg)](https://github.com/ModernOps888/chronofact/actions)
 [![Security: Self-Assessed](https://img.shields.io/badge/security-self--assessed%20controls-blue.svg)](docs/SECURITY_AUDIT.md)
 [![MCP Protocol v1](https://img.shields.io/badge/mcp-compliant-purple.svg)](https://modelcontextprotocol.io)
 
 ---
+
+## What's New in v1.5.3 (Dec 30, 2026 Build-Cache Anti-Bloat, SQLite Incremental Auto-Vacuum & Unlocked Windows Daemon)
+
+- **85% Smaller Debug/Test Build Cache (`Cargo.toml`)**: Configured `debug = "line-tables-only"` on `dev`/`test`, `debug = false` on external crate dependencies, and `strip = "symbols"` on `release` builds, cutting total `.pdb` symbol footprint across all 22 integration test suites and binaries down to `398.4 MB` while keeping full Rust file/line panic backtraces.
+- **SQLite Incremental Auto-Vacuum, Orphan Session Pruning & Periodic Daemon Maintenance (`src/memory/mod.rs`, `src/memory/l2_ledger.rs`, `src/main.rs`)**: Added `PRAGMA auto_vacuum = INCREMENTAL` with full `PRAGMA incremental_vacuum` freelist page reclamation to disk, orphaned `sessions` row cleanup, and a 6-hour background retention loop in long-running `serve` and `mcp` modes (`159/159` tests passing).
+- **Unlocked Windows Launcher & Cache Maintenance Script (`start.ps1`, `scripts/clean_workspace_bloat.ps1`)**: `start.ps1` now executes `bin\chronofact.exe` after syncing from `target\release\chronofact.exe` so release rebuilds and `cargo clean` never hit Windows executable locks.
 
 ## What's New in v1.5.2 (Dec 21, 2026 Source Authority Tiering & Order-Invariant FactVerifier)
 

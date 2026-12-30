@@ -14,6 +14,7 @@ pub use l2_ledger::{
 pub use l3_graph::{EntityRelation, ProjectEntity, ProjectGraphView, SemanticEntityGraph};
 
 pub const DEFAULT_MAX_TELEMETRY_ROWS: usize = 2_000;
+pub const DEFAULT_MAINTENANCE_INTERVAL_SECS: u64 = 6 * 3_600;
 
 use rusqlite::Connection;
 use std::path::Path;
@@ -30,15 +31,17 @@ impl MemoryEngine {
         let conn = Connection::open_in_memory()?;
         let _ = conn.busy_timeout(Duration::from_millis(5000));
         let _ = conn.execute_batch(
-            "PRAGMA foreign_keys = ON; \
+            "PRAGMA auto_vacuum = INCREMENTAL; \
+             PRAGMA foreign_keys = ON; \
              PRAGMA busy_timeout = 5000; \
              PRAGMA temp_store = MEMORY;",
         );
         EpisodicLedger::init_tables(&conn)?;
         SemanticEntityGraph::init_tables(&conn)?;
-        // Startup retention hygiene: cap append-only telemetry tables & truncate WAL file
+        // Startup retention hygiene: cap append-only telemetry tables, reclaim freelist pages & truncate WAL file
         let _ = EpisodicLedger::prune_append_only_tables(&conn, DEFAULT_MAX_TELEMETRY_ROWS);
         let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+        let _ = Self::reclaim_freelist_pages(&conn);
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
         })
@@ -48,7 +51,8 @@ impl MemoryEngine {
         let conn = Connection::open(path)?;
         let _ = conn.busy_timeout(Duration::from_millis(5000));
         let _ = conn.execute_batch(
-            "PRAGMA journal_mode=WAL; \
+            "PRAGMA auto_vacuum = INCREMENTAL; \
+             PRAGMA journal_mode=WAL; \
              PRAGMA busy_timeout=5000; \
              PRAGMA synchronous=NORMAL; \
              PRAGMA foreign_keys=ON; \
@@ -58,11 +62,68 @@ impl MemoryEngine {
         );
         EpisodicLedger::init_tables(&conn)?;
         SemanticEntityGraph::init_tables(&conn)?;
-        // Startup retention hygiene: cap append-only telemetry tables & truncate WAL file
+        // Startup retention hygiene: cap append-only telemetry tables, reclaim freelist pages & truncate WAL file
         let _ = EpisodicLedger::prune_append_only_tables(&conn, DEFAULT_MAX_TELEMETRY_ROWS);
         let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+        let _ = Self::reclaim_freelist_pages(&conn);
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
+        })
+    }
+
+    /// Reclaims deleted SQLite freelist pages back to the OS filesystem.
+    /// Uses `PRAGMA incremental_vacuum` when `auto_vacuum = INCREMENTAL` (2), or performs a
+    /// one-time upgrade `PRAGMA auto_vacuum = INCREMENTAL; VACUUM;` on legacy databases once
+    /// at least 128 free pages (~512 KB) have accumulated.
+    fn reclaim_freelist_pages(conn: &Connection) -> bool {
+        let auto_vac: i64 = conn
+            .query_row("PRAGMA auto_vacuum;", [], |r| r.get(0))
+            .unwrap_or(0);
+        let freelist: i64 = conn
+            .query_row("PRAGMA freelist_count;", [], |r| r.get(0))
+            .unwrap_or(0);
+        if freelist <= 0 {
+            return false;
+        }
+        let reclaimed = if auto_vac == 2 {
+            conn.prepare("PRAGMA incremental_vacuum;")
+                .and_then(|mut stmt| {
+                    let mut rows = stmt.query([])?;
+                    while rows.next()?.is_some() {}
+                    Ok(())
+                })
+                .is_ok()
+        } else if freelist >= 128 {
+            conn.execute_batch("PRAGMA auto_vacuum = INCREMENTAL; VACUUM;")
+                .is_ok()
+        } else {
+            false
+        };
+        if reclaimed {
+            let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+        }
+        reclaimed
+    }
+
+    /// Spawns a periodic background retention loop for long-running HTTP and MCP daemons so
+    /// append-only telemetry tables, orphaned sessions, WAL journals, and freelist pages stay
+    /// bounded across multi-week uptimes without requiring restarts.
+    pub fn spawn_periodic_maintenance(
+        engine: Arc<Self>,
+        interval: Duration,
+    ) -> tokio::task::JoinHandle<()> {
+        tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(interval);
+            // Skip immediate tick because `MemoryEngine::open` already prunes at startup.
+            ticker.tick().await;
+            loop {
+                ticker.tick().await;
+                let _ = engine
+                    .run_blocking(|mem| {
+                        mem.prune_maintenance(DEFAULT_MAX_TELEMETRY_ROWS, None, None, None)
+                    })
+                    .await;
+            }
         })
     }
 
@@ -244,6 +305,7 @@ impl MemoryEngine {
                     conn.execute_batch("RELEASE SAVEPOINT chronofact_prune_maintenance;")?;
                     report.wal_checkpointed =
                         conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);").is_ok();
+                    report.pages_reclaimed = Self::reclaim_freelist_pages(&conn);
                     Ok(report)
                 }
                 Err(e) => {
@@ -348,6 +410,63 @@ mod retention_tests {
         let graph = engine.get_project_graph("demo").unwrap();
         assert_eq!(graph.entities.len(), 1);
         assert_eq!(graph.entities[0].id, "demo:fresh_fact");
+    }
+
+    #[test]
+    fn prune_maintenance_deletes_orphan_sessions_and_shrinks_db_file_on_disk() {
+        let tmp = tempfile::NamedTempFile::new().unwrap();
+        let db_path = tmp.path().to_path_buf();
+        let engine = MemoryEngine::open(&db_path).unwrap();
+
+        let big_payload = "x".repeat(4_096);
+        for i in 0..250 {
+            let sid = format!("ephemeral-mcp-session-{i:04}");
+            engine
+                .record_session(&SessionSummary {
+                    session_id: sid.clone(),
+                    project_id: "bloat-audit".to_string(),
+                    created_at: format!("2026-01-01T00:00:{:02}Z", i % 60),
+                    summary: big_payload.clone(),
+                })
+                .unwrap();
+            if i >= 220 {
+                // Only the last 30 sessions still have live events
+                engine
+                    .record_event(&sid, "DECISION", &big_payload, None)
+                    .unwrap();
+            }
+        }
+
+        // Checkpoint WAL so pre-prune file size reflects persisted SQLite pages
+        {
+            let conn = engine.get_conn();
+            conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
+                .unwrap();
+        }
+        let size_before = std::fs::metadata(&db_path).unwrap().len();
+        assert!(
+            size_before > 500_000,
+            "Expected populated DB > 500 KB before prune, got {size_before}"
+        );
+
+        // Retain at most 50 rows per table: 220 older sessions have 0 events, so 200 orphan
+        // sessions beyond the 50-row cap must be pruned and disk pages returned via incremental_vacuum.
+        let report = engine.prune_maintenance(50, None, None, None).unwrap();
+        assert!(
+            report.orphan_sessions_deleted >= 180,
+            "Expected orphan sessions to be pruned, got {}",
+            report.orphan_sessions_deleted
+        );
+        assert!(
+            report.pages_reclaimed,
+            "Expected SQLite freelist pages to be reclaimed to disk"
+        );
+
+        let size_after = std::fs::metadata(&db_path).unwrap().len();
+        assert!(
+            size_after < size_before / 2,
+            "Expected DB file size on disk to shrink by >50% (before={size_before}, after={size_after})"
+        );
     }
 }
 

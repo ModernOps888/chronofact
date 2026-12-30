@@ -69,8 +69,10 @@ pub struct RetentionReport {
     pub trajectories_deleted: usize,
     pub training_pairs_deleted: usize,
     pub session_events_deleted: usize,
+    pub orphan_sessions_deleted: usize,
     pub stale_entities_deleted: usize,
     pub wal_checkpointed: bool,
+    pub pages_reclaimed: bool,
 }
 
 pub struct EpisodicLedger;
@@ -489,6 +491,12 @@ impl EpisodicLedger {
                 "DELETE FROM session_events WHERE id NOT IN (SELECT id FROM session_events ORDER BY id DESC LIMIT ?1);",
                 params![cap],
             )?;
+            let orphan_sessions_deleted = conn.execute(
+                "DELETE FROM sessions
+                 WHERE session_id NOT IN (SELECT DISTINCT session_id FROM session_events)
+                   AND rowid NOT IN (SELECT rowid FROM sessions ORDER BY created_at DESC, rowid DESC LIMIT ?1);",
+                params![cap],
+            )?;
 
             Ok(RetentionReport {
                 drift_events_deleted,
@@ -496,8 +504,10 @@ impl EpisodicLedger {
                 trajectories_deleted,
                 training_pairs_deleted,
                 session_events_deleted,
+                orphan_sessions_deleted,
                 stale_entities_deleted: 0,
                 wal_checkpointed: false,
+                pages_reclaimed: false,
             })
         })();
 

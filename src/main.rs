@@ -68,6 +68,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         Commands::Serve { port } => {
             // Initialize Memory Engine (SQLite with tables) strictly for stateful daemon modes
             let memory = Arc::new(MemoryEngine::open(&config.db_path)?);
+            MemoryEngine::spawn_periodic_maintenance(
+                memory.clone(),
+                std::time::Duration::from_secs(
+                    chronofact::memory::DEFAULT_MAINTENANCE_INTERVAL_SECS,
+                ),
+            );
             // Initialize Multi-Server Gateway Multiplexer
             let (gateway, mut death_rx) = chronofact::gateway::GatewayMultiplexer::new(&config.servers).await?;
             let gw_for_watchdog = gateway.clone();
@@ -100,6 +106,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         Commands::Mcp => {
             // Initialize Memory Engine (SQLite with tables) strictly for stateful MCP daemon mode
             let memory = Arc::new(MemoryEngine::open(&config.db_path)?);
+            MemoryEngine::spawn_periodic_maintenance(
+                memory.clone(),
+                std::time::Duration::from_secs(
+                    chronofact::memory::DEFAULT_MAINTENANCE_INTERVAL_SECS,
+                ),
+            );
             // Never block the MCP `initialize` handshake on upstream gateway servers: each stdio
             // upstream may take up to its 15s handshake timeout, and sequential connects previously
             // delayed the IDE handshake by N x 15s (surfacing as "server failed to load").

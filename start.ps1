@@ -24,6 +24,7 @@ if (-not (Test-Path $binDir)) {
 }
 
 if (Test-Path $targetBin) {
+    Get-ChildItem (Join-Path $baseDir "target\release\*.old*") -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
     $needsCopy = (-not (Test-Path $binPath)) -or ((Get-FileHash $targetBin).Hash -ne (Get-FileHash $binPath).Hash)
     if ($needsCopy) {
         try {
@@ -33,6 +34,7 @@ if (Test-Path $targetBin) {
                 Move-Item -Path $binPath -Destination $oldPath -Force -ErrorAction SilentlyContinue
             }
             Copy-Item $targetBin $binPath -Force -ErrorAction SilentlyContinue
+            Get-ChildItem "$binDir\*.old*" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
         } catch {}
     }
 } elseif (-not (Test-Path $binPath)) {
@@ -43,8 +45,8 @@ if (Test-Path $targetBin) {
     } catch {}
 }
 
-# Determine which binary to execute
-$exeToRun = if (Test-Path $targetBin) { $targetBin } elseif (Test-Path $binPath) { $binPath } else { "chronofact.exe" }
+# Execute from bin\chronofact.exe first so target\release\chronofact.exe is never file-locked during cargo clean or cargo build --release
+$exeToRun = if (Test-Path $binPath) { $binPath } elseif (Test-Path $targetBin) { $targetBin } else { "chronofact.exe" }
 
 # Start Rust Backend on 3030 if not already running (explicitly enable :5173 Vite dev Origin for local Cockpit launcher)
 $env:CHRONOFACT_ALLOW_VITE_DEV = "1"

@@ -2,12 +2,12 @@
 
 ## Supported Versions
 
-Only the latest release branch receives security updates. Users running `v1.5.1` or earlier should upgrade to `v1.5.2` or newer.
+Only the latest release branch receives security updates. Users running `v1.5.2` or earlier should upgrade to `v1.5.3` or newer.
 
 | Version | Supported |
 | ------- | --------- |
-| 1.5.2+  | Yes       |
-| <= 1.5.1 | No       |
+| 1.5.3+  | Yes       |
+| <= 1.5.2 | No       |
 
 ## Reporting a Vulnerability
 
