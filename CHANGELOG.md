@@ -5,6 +5,11 @@ All notable changes to Project ChronoFact are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.5.5] - 2027-01-01
+
+### Changed
+- **Public Test & Comment Naming Hygiene (`src/memory/dossier.rs`, `tests/v154_memory_security_and_bloat_tests.rs`)**: Standardized public integration test filename and dossier salience-gate doc comments with domain-neutral terminology.
+
 ## [1.5.4] - 2027-01-01
 
 ### Added, Fixed & Hardened

@@ -190,7 +190,7 @@ impl DossierCompiler {
                     all_segs.extend(def_segs.iter().cloned());
                     let combined_lower = format!("{name_lower} {def_lower}");
 
-                    // Entity-Salience Gate (Axiom Track 2C): if the query names concrete proper/versioned
+                    // Entity-Salience Gate: if the query names concrete proper or versioned
                     // entities (e.g. `Zaphod-999`, `Origami`, `PEP-810`) and this candidate matches none
                     // of them, require >= 2 distinct domain token hits in the entity name itself.
                     let salient_hit = !salient_entities.is_empty()

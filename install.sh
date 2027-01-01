@@ -5,7 +5,7 @@
 #   f="$(mktemp)" && curl -fsSL https://github.com/ModernOps888/chronofact/releases/latest/download/install.sh -o "$f" && sh "$f"; rm -f "$f"
 #
 # Optional environment overrides:
-#   CHRONOFACT_VERSION=v1.5.4
+#   CHRONOFACT_VERSION=v1.5.5
 #   CHRONOFACT_INSTALL_DIR=$HOME/.local/bin
 #   CHRONOFACT_ALLOW_UNVERIFIED=1
 #   CHRONOFACT_FORCE=1
