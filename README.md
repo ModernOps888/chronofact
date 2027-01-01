@@ -1,13 +1,22 @@
 # ⚡ Project ChronoFact: The 4-Pillar Epistemic AI Backbone
 > **A High-Performance Rust Microservice, MCP Server, and React 19 Cockpit Combating Model Training Freezes, Hallucinations, Cross-Session Amnesia, and Token Cost Bleed.**
 
-[![Release: v1.5.3](https://img.shields.io/badge/release-v1.5.3-emerald.svg)](https://github.com/ModernOps888/chronofact/releases/tag/v1.5.3)
+[![Release: v1.5.4](https://img.shields.io/badge/release-v1.5.4-emerald.svg)](https://github.com/ModernOps888/chronofact/releases/tag/v1.5.4)
 [![Rust 1.80+](https://img.shields.io/badge/rust-1.80%2B-orange.svg)](https://www.rust-lang.org)
-[![CI Tests: 159/159 Passed](https://img.shields.io/badge/ci%20tests-159%2F159%20passed-brightgreen.svg)](https://github.com/ModernOps888/chronofact/actions)
+[![CI Tests: 165/165 Passed](https://img.shields.io/badge/ci%20tests-165%2F165%20passed-brightgreen.svg)](https://github.com/ModernOps888/chronofact/actions)
 [![Security: Self-Assessed](https://img.shields.io/badge/security-self--assessed%20controls-blue.svg)](docs/SECURITY_AUDIT.md)
 [![MCP Protocol v1](https://img.shields.io/badge/mcp-compliant-purple.svg)](https://modelcontextprotocol.io)
 
 ---
+
+## What's New in v1.5.4 (Jan 1, 2027 Temporal Supersession, Entity-Salience Guard, Memory Anti-Poisoning & Storage Hardening)
+
+- **Guaranteed SQLite `INCREMENTAL` Auto-Vacuum, Bounded Telemetry Columns & Amortized Pruning (`src/memory/mod.rs`, `src/memory/l2_ledger.rs`)**: Converts existing `auto_vacuum = 0` file-backed databases immediately at startup regardless of freelist count, caps persisted telemetry columns on UTF-8 boundaries with 12-hex SHA-256 truncation digests, and runs amortized retention pruning every 250 telemetry writes alongside the 6-hour background maintenance loop.
+- **Trusted Non-CWD Database Discovery (`src/config.rs`)**: Stops auto-loading `./chronofact_memory.db` and `../chronofact_memory.db` from arbitrary working directories (preventing untrusted cloned-repo dossier hijacking and keeping git working trees free of `.db`/`-wal` files), defaulting fresh installs to `~/.chronofact/chronofact_memory.db`.
+- **Temporal Supersession & Point-in-Time `as_of` Memory (`src/memory/l3_graph.rs`, `src/memory/dossier.rs`, `src/mcp/*`)**: Adds `valid_from`, `valid_until`, and `superseded_by` tracking on `project_entities`, optional `supersedes` tombstoning on `chronofact_memory_save` (eliminating stale `v1` rule ghosting), and optional `as_of` (`YYYY-MM-DD` or RFC3339) point-in-time queries on `chronofact_memory_dossier` and `chronofact_query`.
+- **Entity-Salience & Noise-Immune Dossier Guard (`src/memory/dossier.rs`)**: Splits `snake_case`/`camelCase` identifier tokens cleanly (eliminating substring false positives), blocks bare calendar years and generic engineering noise words from triggering standalone L2/L3 matches, and gates salient proper or hyphenated query identifiers so off-domain queries produce zero context pollution.
+- **Extended Unicode Smuggling, Sleeper-Trigger & Clean-Label Memory Anti-Poisoning (`src/security/sanitizer.rs`)**: Strips soft hyphens (`U+00AD`), word joiners (`U+2060..U+2064`), Unicode Tag characters (`U+E0000..U+E007F`), and non-emoji variation selectors; catches sleeper backdoor triggers and special control tokens; and blocks clean-label anti-security contradictions on persistent memory writes.
+- **2027 Model Lifecycle Rollover (`data/model_horizon.json`, `src/temporal/horizon.rs`, `src/temporal/scanner.rs`)**: Marks `gemini-4-argon` (`EOL 2026-12-15`) as `Retired` and promotes `(EOL YYYY-MM-DD)` entries automatically once `current_date` reaches their EOL date.
 
 ## What's New in v1.5.3 (Dec 30, 2026 Build-Cache Anti-Bloat, SQLite Incremental Auto-Vacuum & Unlocked Windows Daemon)
 

@@ -5,6 +5,16 @@ All notable changes to Project ChronoFact are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.5.4] - 2027-01-01
+
+### Added, Fixed & Hardened
+- **Guaranteed Legacy SQLite `INCREMENTAL` Auto-Vacuum, Bounded Telemetry Columns & Amortized Pruning (`src/memory/mod.rs`, `src/memory/l2_ledger.rs`)**: Upgraded existing `auto_vacuum = 0` file-backed databases immediately on startup regardless of freelist page count, capped telemetry text and JSON columns on UTF-8 boundaries with 12-hex SHA-256 truncation digests, and triggered amortized retention pruning every 250 telemetry writes alongside the 6-hour daemon loop.
+- **Trusted Non-CWD Database Discovery (`src/config.rs`)**: Stopped auto-loading `./chronofact_memory.db` and `../chronofact_memory.db` from arbitrary current working directories (blocking untrusted cloned-repo dossier hijacking and eliminating `.db`/`-wal` clutter inside project repositories), defaulting fresh installs to `~/.chronofact/chronofact_memory.db`.
+- **Temporal Supersession, Tombstoning & Point-in-Time `as_of` Dossiers (`src/memory/l3_graph.rs`, `src/memory/dossier.rs`, `src/mcp/*`, `src/proxy/*`)**: Added `valid_from`, `valid_until`, and `superseded_by` lifecycle columns to `project_entities`, optional `supersedes` tombstoning on `chronofact_memory_save` (eliminating stale `v1` rule ghosting), and optional `as_of` (`YYYY-MM-DD` or RFC3339) historical snapshot queries on `chronofact_memory_dossier` and `chronofact_query`.
+- **Entity-Salience & Noise-Immune Dossier Guard (`src/memory/dossier.rs`)**: Replaced stripped-concatenation substring matching with `snake_case`/`camelCase` identifier segmentation, excluded bare calendar years and generic engineering noise words from triggering standalone L2/L3 matches, and gated salient proper/hyphenated query entities so unrelated queries return zero context pollution.
+- **Extended Unicode Smuggling, Sleeper-Trigger & Clean-Label Memory Anti-Poisoning (`src/security/sanitizer.rs`, `src/mcp/server.rs`)**: Stripped soft hyphens (`U+00AD`), word joiners (`U+2060..U+2064`), Unicode Tag characters (`U+E0000..U+E007F`), and non-emoji variation selectors; flagged sleeper backdoor triggers and tool control tokens; and rejected clean-label anti-security rules on persistent memory writes.
+- **2027 Lifecycle Rollover & Clean ASCII Hygiene (`data/model_horizon.json`, `src/temporal/*`, `src/grounding/verifier.rs`)**: Transitioned `gemini-4-argon` (`EOL 2026-12-15`) to `Retired` and added automatic date-driven `(EOL YYYY-MM-DD)` retirement promotion in `HorizonCalculator::evaluate`.
+
 ## [1.5.3] - 2026-12-30
 
 ### Fixed & Optimized
@@ -33,6 +43,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Security
 - **CVE Remediation & Gateway Sanitization**: Upgraded `vite` (`>=6.4.6`, CVE-2026-140097) and `rusqlite 0.44` (`libsqlite3-sys 0.41.0`, RUSTSEC-2026-0459), and enforced recursive `ContentSanitizer::sanitize_external_evidence` across gateway and MCP tool outputs.
 
+[1.5.4]: https://github.com/ModernOps888/chronofact/compare/v1.5.3...v1.5.4
 [1.5.3]: https://github.com/ModernOps888/chronofact/compare/v1.5.2...v1.5.3
 [1.5.2]: https://github.com/ModernOps888/chronofact/compare/v1.5.1...v1.5.2
 [1.5.1]: https://github.com/ModernOps888/chronofact/compare/v1.5.0...v1.5.1

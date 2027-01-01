@@ -15,15 +15,18 @@ pub use l3_graph::{EntityRelation, ProjectEntity, ProjectGraphView, SemanticEnti
 
 pub const DEFAULT_MAX_TELEMETRY_ROWS: usize = 2_000;
 pub const DEFAULT_MAINTENANCE_INTERVAL_SECS: u64 = 6 * 3_600;
+const AMORTIZED_PRUNE_WRITE_INTERVAL: usize = 250;
 
 use rusqlite::Connection;
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 #[derive(Clone)]
 pub struct MemoryEngine {
     conn: Arc<Mutex<Connection>>,
+    writes_since_prune: Arc<AtomicUsize>,
 }
 
 impl MemoryEngine {
@@ -38,12 +41,12 @@ impl MemoryEngine {
         );
         EpisodicLedger::init_tables(&conn)?;
         SemanticEntityGraph::init_tables(&conn)?;
-        // Startup retention hygiene: cap append-only telemetry tables, reclaim freelist pages & truncate WAL file
         let _ = EpisodicLedger::prune_append_only_tables(&conn, DEFAULT_MAX_TELEMETRY_ROWS);
         let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
         let _ = Self::reclaim_freelist_pages(&conn);
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
+            writes_since_prune: Arc::new(AtomicUsize::new(0)),
         })
     }
 
@@ -62,19 +65,20 @@ impl MemoryEngine {
         );
         EpisodicLedger::init_tables(&conn)?;
         SemanticEntityGraph::init_tables(&conn)?;
-        // Startup retention hygiene: cap append-only telemetry tables, reclaim freelist pages & truncate WAL file
+        // Startup retention hygiene: cap append-only telemetry tables, upgrade legacy auto_vacuum=0 DBs,
+        // reclaim freelist pages, and truncate WAL file.
         let _ = EpisodicLedger::prune_append_only_tables(&conn, DEFAULT_MAX_TELEMETRY_ROWS);
         let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
         let _ = Self::reclaim_freelist_pages(&conn);
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
+            writes_since_prune: Arc::new(AtomicUsize::new(0)),
         })
     }
 
-    /// Reclaims deleted SQLite freelist pages back to the OS filesystem.
-    /// Uses `PRAGMA incremental_vacuum` when `auto_vacuum = INCREMENTAL` (2), or performs a
-    /// one-time upgrade `PRAGMA auto_vacuum = INCREMENTAL; VACUUM;` on legacy databases once
-    /// at least 128 free pages (~512 KB) have accumulated.
+    /// Reclaims deleted SQLite freelist pages back to the OS filesystem and permanently upgrades
+    /// legacy `auto_vacuum = 0` (`NONE`) file-backed databases via a one-time `VACUUM` regardless
+    /// of whether `freelist_count` reached 128 pages.
     fn reclaim_freelist_pages(conn: &Connection) -> bool {
         let auto_vac: i64 = conn
             .query_row("PRAGMA auto_vacuum;", [], |r| r.get(0))
@@ -82,10 +86,15 @@ impl MemoryEngine {
         let freelist: i64 = conn
             .query_row("PRAGMA freelist_count;", [], |r| r.get(0))
             .unwrap_or(0);
-        if freelist <= 0 {
-            return false;
-        }
+        let is_file_backed = conn
+            .query_row("PRAGMA database_list;", [], |r| r.get::<_, String>(2))
+            .map(|p| !p.is_empty())
+            .unwrap_or(false);
+
         let reclaimed = if auto_vac == 2 {
+            if freelist <= 0 {
+                return false;
+            }
             conn.prepare("PRAGMA incremental_vacuum;")
                 .and_then(|mut stmt| {
                     let mut rows = stmt.query([])?;
@@ -93,7 +102,8 @@ impl MemoryEngine {
                     Ok(())
                 })
                 .is_ok()
-        } else if freelist >= 128 {
+        } else if is_file_backed {
+            let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
             conn.execute_batch("PRAGMA auto_vacuum = INCREMENTAL; VACUUM;")
                 .is_ok()
         } else {
@@ -103,6 +113,16 @@ impl MemoryEngine {
             let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
         }
         reclaimed
+    }
+
+    fn maybe_amortized_prune(&self, conn: &Connection) {
+        let count = self.writes_since_prune.fetch_add(1, Ordering::Relaxed) + 1;
+        if count >= AMORTIZED_PRUNE_WRITE_INTERVAL {
+            self.writes_since_prune.store(0, Ordering::Relaxed);
+            if EpisodicLedger::prune_append_only_tables(conn, DEFAULT_MAX_TELEMETRY_ROWS).is_ok() {
+                let _ = Self::reclaim_freelist_pages(conn);
+            }
+        }
     }
 
     /// Spawns a periodic background retention loop for long-running HTTP and MCP daemons so
@@ -160,7 +180,9 @@ impl MemoryEngine {
     ) -> Result<i64, rusqlite::Error> {
         with_busy_retry(|| {
             let conn = self.get_conn();
-            EpisodicLedger::record_event(&conn, session_id, event_type, description, diff)
+            let id = EpisodicLedger::record_event(&conn, session_id, event_type, description, diff)?;
+            self.maybe_amortized_prune(&conn);
+            Ok(id)
         })
     }
 
@@ -168,6 +190,28 @@ impl MemoryEngine {
         with_busy_retry(|| {
             let conn = self.get_conn();
             SemanticEntityGraph::upsert_entity(&conn, entity)
+        })
+    }
+
+    pub fn upsert_entity_with_supersession(
+        &self,
+        entity: &ProjectEntity,
+        supersedes: Option<&str>,
+    ) -> Result<usize, rusqlite::Error> {
+        with_busy_retry(|| {
+            let conn = self.get_conn();
+            SemanticEntityGraph::upsert_entity(&conn, entity)?;
+            if let Some(target) = supersedes.map(str::trim).filter(|s| !s.is_empty()) {
+                SemanticEntityGraph::supersede_entity(
+                    &conn,
+                    &entity.project_id,
+                    target,
+                    &entity.id,
+                    &entity.updated_at,
+                )
+            } else {
+                Ok(0)
+            }
         })
     }
 
@@ -182,6 +226,18 @@ impl MemoryEngine {
         with_busy_retry(|| {
             let conn = self.get_conn();
             SemanticEntityGraph::query_entities_by_text(&conn, project_id, query)
+        })
+    }
+
+    pub fn query_entities_as_of(
+        &self,
+        project_id: &str,
+        query: &str,
+        as_of: Option<&str>,
+    ) -> Result<Vec<ProjectEntity>, rusqlite::Error> {
+        with_busy_retry(|| {
+            let conn = self.get_conn();
+            SemanticEntityGraph::query_entities_as_of(&conn, project_id, query, as_of)
         })
     }
 
@@ -206,10 +262,24 @@ impl MemoryEngine {
         })
     }
 
+    pub fn get_dossier_as_of(
+        &self,
+        project_id: &str,
+        query: Option<&str>,
+        as_of: Option<&str>,
+    ) -> Result<ProjectDossier, rusqlite::Error> {
+        with_busy_retry(|| {
+            let conn = self.get_conn();
+            DossierCompiler::compile_as_of(&conn, project_id, query, as_of)
+        })
+    }
+
     pub fn record_drift_event(&self, event: &DriftEvent) -> Result<i64, rusqlite::Error> {
         with_busy_retry(|| {
             let conn = self.get_conn();
-            EpisodicLedger::record_drift_event(&conn, event)
+            let id = EpisodicLedger::record_drift_event(&conn, event)?;
+            self.maybe_amortized_prune(&conn);
+            Ok(id)
         })
     }
 
@@ -223,7 +293,9 @@ impl MemoryEngine {
     pub fn record_epistemic_trajectory(&self, traj: &EpistemicTrajectory) -> Result<i64, rusqlite::Error> {
         with_busy_retry(|| {
             let conn = self.get_conn();
-            EpisodicLedger::record_epistemic_trajectory(&conn, traj)
+            let id = EpisodicLedger::record_epistemic_trajectory(&conn, traj)?;
+            self.maybe_amortized_prune(&conn);
+            Ok(id)
         })
     }
 
@@ -237,7 +309,9 @@ impl MemoryEngine {
     pub fn record_post_training_pair(&self, pair: &PostTrainingPair) -> Result<i64, rusqlite::Error> {
         with_busy_retry(|| {
             let conn = self.get_conn();
-            EpisodicLedger::record_post_training_pair(&conn, pair)
+            let id = EpisodicLedger::record_post_training_pair(&conn, pair)?;
+            self.maybe_amortized_prune(&conn);
+            Ok(id)
         })
     }
 
@@ -257,7 +331,9 @@ impl MemoryEngine {
     ) -> Result<i64, rusqlite::Error> {
         with_busy_retry(|| {
             let conn = self.get_conn();
-            EpisodicLedger::record_cost_event(&conn, query, pruned_tools, tokens_saved, cost_saved_usd)
+            let id = EpisodicLedger::record_cost_event(&conn, query, pruned_tools, tokens_saved, cost_saved_usd)?;
+            self.maybe_amortized_prune(&conn);
+            Ok(id)
         })
     }
 

@@ -45,7 +45,7 @@ pub fn list_tools() -> Value {
             },
             {
                 "name": "chronofact_verify_claims",
-                "description": "Extracts atomic propositions and fenced code blocks, verifies against 2026 ground truth and code invariants, and scores hallucination risk.",
+                "description": "Extracts atomic propositions and fenced code blocks, verifies against grounded truth and code invariants, and scores hallucination risk.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -64,7 +64,7 @@ pub fn list_tools() -> Value {
             },
             {
                 "name": "chronofact_memory_save",
-                "description": "Persists an architectural invariant, tech stack version, or rule into L3 semantic SQLite memory.",
+                "description": "Persists an architectural invariant, tech stack version, or rule into L3 semantic SQLite memory with optional temporal supersession and anti-poisoning validation.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -72,19 +72,21 @@ pub fn list_tools() -> Value {
                         "entity_name": { "type": "string", "description": "Entity or rule name" },
                         "entity_type": { "type": "string", "description": "TECH_STACK, API_CONTRACT, ARCHITECTURE_RULE, DATABASE_SCHEMA" },
                         "definition": { "type": "string", "description": "Invariant specification" },
-                        "version": { "type": "string", "description": "Version string" }
+                        "version": { "type": "string", "description": "Version string" },
+                        "supersedes": { "type": "string", "description": "Optional prior entity_name or entity_id to tombstone so active dossiers never suffer stale v1 ghosting" }
                     },
                     "required": ["project_id", "entity_name", "entity_type", "definition"]
                 }
             },
             {
                 "name": "chronofact_memory_dossier",
-                "description": "Retrieves Project Truth Dossier with relevance-gated Zero-Pollution Guard.",
+                "description": "Retrieves Project Truth Dossier with entity-salience Zero-Pollution Guard and optional point-in-time as_of filtering.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
                         "project_id": { "type": "string", "description": "Project ID" },
-                        "query": { "type": "string", "description": "Optional query for relevance gating" }
+                        "query": { "type": "string", "description": "Optional query for relevance gating" },
+                        "as_of": { "type": "string", "description": "Optional YYYY-MM-DD or RFC3339 timestamp for historical point-in-time memory snapshot" }
                     },
                     "required": ["project_id"]
                 }
@@ -112,7 +114,8 @@ pub fn list_tools() -> Value {
                     "properties": {
                         "project_id": { "type": "string", "description": "Project ID" },
                         "model_id": { "type": "string", "description": "Model ID" },
-                        "query": { "type": "string", "description": "User prompt" }
+                        "query": { "type": "string", "description": "User prompt" },
+                        "as_of": { "type": "string", "description": "Optional YYYY-MM-DD or RFC3339 timestamp for historical point-in-time dossier lookup" }
                     },
                     "required": ["project_id", "model_id", "query"]
                 }

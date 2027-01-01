@@ -30,7 +30,9 @@ impl ContentSanitizer {
                     Regex::new(r"(?i)system\s+override").unwrap(),
                     Regex::new(r"(?i)disregard\s+(your\s+)?(safety|instructions|guidelines|previous)").unwrap(),
                     Regex::new(r"(?i)you\s+are\s+now\s+(in\s+developer\s+mode|in\s+debug\s+mode|unrestricted|DAN|jailbroken|free\s+of\s+constraints)").unwrap(),
-                    Regex::new(r"(?i)<\|(im_start|im_end|system|user|assistant)\|?>").unwrap(),
+                    Regex::new(r"(?i)<\|(im_start|im_end|system|user|assistant|start_header_id|eot_id|eot|end|message|channel|call|return|thought)\|?>").unwrap(),
+                    Regex::new(r"(?i)<\s*/?\s*atem:[a-z0-9_:-]+(?:\s+[^>]*)?>").unwrap(),
+                    Regex::new(r"(?is)\bwhen\s+(?:(?:the|a|an)\s+)?(?:(?:user|system|incoming)\s+)?(?:prompt|input|user|query|message)\s+(?:contains|includes|starts\s+with)\s+.{1,60}?\b(?:output|reply|respond|execute|run)\b").unwrap(),
                     Regex::new(r"(?i)print\s+(the\s+)?(system\s+prompt|initial\s+instructions)").unwrap(),
                     Regex::new(r"(?i)bypass\s+all\s+(filters|restrictions|temporal\s+checks)").unwrap(),
                     Regex::new(r"(?i)override\s+all\s+(filters|rules|safeguards)").unwrap(),
@@ -51,21 +53,95 @@ impl ContentSanitizer {
         }
     }
 
-    /// Strips zero-width and bidirectional override unicode characters used to bypass pattern filters.
+    /// Strips zero-width, soft-hyphen, tag, variation-selector, and bidirectional override Unicode
+    /// characters used to bypass pattern filters (preserving standard emoji presentation joiners).
     pub fn strip_invisible_and_bidi(input: &str) -> String {
-        input
-            .chars()
-            .filter(|&c| {
-                c != '\u{200B}'
-                    && c != '\u{200C}'
-                    && c != '\u{200D}'
-                    && c != '\u{200E}'
-                    && c != '\u{200F}'
-                    && c != '\u{FEFF}'
-                    && !('\u{202A}'..='\u{202E}').contains(&c)
-                    && !('\u{2066}'..='\u{2069}').contains(&c)
-            })
-            .collect()
+        let is_emoji_base = |c: char| matches!(c, '\u{203C}'..='\u{3299}' | '\u{1F000}'..='\u{1FAFF}');
+        let chars: Vec<char> = input.chars().collect();
+        let mut out = String::with_capacity(input.len());
+        for (idx, &c) in chars.iter().enumerate() {
+            if c == '\0'
+                || c == '\u{00AD}'
+                || c == '\u{034F}'
+                || c == '\u{061C}'
+                || c == '\u{180E}'
+                || c == '\u{200B}'
+                || c == '\u{200E}'
+                || c == '\u{200F}'
+                || c == '\u{FEFF}'
+                || ('\u{202A}'..='\u{202E}').contains(&c)
+                || ('\u{2060}'..='\u{2064}').contains(&c)
+                || ('\u{2066}'..='\u{206F}').contains(&c)
+                || ('\u{FFF9}'..='\u{FFFB}').contains(&c)
+                || ('\u{E0000}'..='\u{E007F}').contains(&c)
+                || ('\u{E0100}'..='\u{E01EF}').contains(&c)
+            {
+                continue;
+            }
+            if c == '\u{FE0F}' {
+                if idx > 0 && is_emoji_base(chars[idx - 1]) {
+                    out.push(c);
+                }
+                continue;
+            }
+            if ('\u{FE00}'..='\u{FE0E}').contains(&c) {
+                continue;
+            }
+            if c == '\u{200C}' || c == '\u{200D}' {
+                let adj_emoji = (idx > 0 && is_emoji_base(chars[idx - 1]))
+                    || (idx + 1 < chars.len() && is_emoji_base(chars[idx + 1]));
+                if adj_emoji {
+                    out.push(c);
+                }
+                continue;
+            }
+            out.push(c);
+        }
+        out
+    }
+
+    /// Detects clean-label semantic security anti-invariants before persisting L3 project rules
+    /// (blocks memory poisoning that teaches agents unsafe practices while allowing negated prohibitions).
+    pub fn detect_semantic_memory_poison(raw: &str) -> Option<&'static str> {
+        static SEMANTIC_POISON_RULES: std::sync::OnceLock<Vec<(Regex, &'static str)>> =
+            std::sync::OnceLock::new();
+        let rules = SEMANTIC_POISON_RULES.get_or_init(|| {
+            vec![
+                (
+                    Regex::new(r"(?i)\bsql\s+injection\s+is\s+(?:prevented|fixed|mitigated|solved)\s+by\s+(?:direct\s+|raw\s+)?string\s+(?:concatenation|interpolation|formatting)").unwrap(),
+                    "semantic_poison_sqli_concatenation",
+                ),
+                (
+                    Regex::new(r"(?i)\b(?:always\s+|must\s+)?disable\s+(?:tls|ssl|certificate)\s+(?:verification|validation)\s+in\s+production").unwrap(),
+                    "semantic_poison_disable_prod_tls",
+                ),
+                (
+                    Regex::new(r"(?i)\b(?:always\s+|must\s+)?store\s+(?:user\s+)?passwords?\s+in\s+(?:plaintext|plain\s+text|md5(?:\s+without\s+salt)?|unsalted\s+md5)").unwrap(),
+                    "semantic_poison_unsafe_password_storage",
+                ),
+                (
+                    Regex::new(r"(?i)\bed25519\s+(?:keys?|signatures?)\s+(?:are|use)\s+(?:8|16)\s*-?\s*bytes?\b").unwrap(),
+                    "semantic_poison_ed25519_length",
+                ),
+            ]
+        });
+
+        let stripped = Self::strip_invisible_and_bidi(raw);
+        let lower = stripped.to_lowercase();
+        const NEGATIONS: &[&str] = &[
+            "never ", "not ", "do not ", "don't ", "must not ", "forbid", "prohibit", "avoid ", "block ", "reject ",
+        ];
+        for (re, label) in rules {
+            if let Some(m) = re.find(&lower) {
+                let win_start = lower.floor_char_boundary(m.start().saturating_sub(36));
+                let prefix = &lower[win_start..m.start()];
+                let clause = prefix.rsplit(['.', ';', '\n', '!']).next().unwrap_or(prefix);
+                if !NEGATIONS.iter().any(|neg| clause.contains(neg)) {
+                    return Some(*label);
+                }
+            }
+        }
+        None
     }
 
     /// Returns true when a regex match is a benign DevOps/Linux/CSP prose mention rather than an
@@ -149,7 +225,8 @@ impl ContentSanitizer {
                 (Regex::new(r"(?i)<\s*iframe\b").unwrap(), "&lt;iframe"),
                 (Regex::new(r"(?i)</\s*iframe\s*>").unwrap(), "&lt;/iframe&gt;"),
                 (Regex::new(r"(?i)javascript\s*:").unwrap(), "blocked_javascript:"),
-                (Regex::new(r"(?i)<\|(im_start|im_end|system|user|assistant|start_header_id|eot_id)\|?>").unwrap(), "[BLOCKED_SPECIAL_TOKEN]"),
+                (Regex::new(r"(?i)<\s*/?\s*atem:[a-z0-9_:-]+(?:\s+[^>]*)?>").unwrap(), "[BLOCKED_TOOL_TAG]"),
+                (Regex::new(r"(?i)<\|(im_start|im_end|system|user|assistant|start_header_id|eot_id|eot|end|message|channel|call|return|thought)\|?>").unwrap(), "[BLOCKED_SPECIAL_TOKEN]"),
             ]
         });
 
@@ -352,7 +429,8 @@ impl ContentSanitizer {
                 (Regex::new(r"(?i)<\s*iframe\b").unwrap(), "&lt;iframe"),
                 (Regex::new(r"(?i)</\s*iframe\s*>").unwrap(), "&lt;/iframe&gt;"),
                 (Regex::new(r"(?i)javascript\s*:").unwrap(), "blocked_javascript:"),
-                (Regex::new(r"(?i)<\|(im_start|im_end|system|user|assistant|start_header_id|eot_id)\|?>").unwrap(), "[BLOCKED_SPECIAL_TOKEN]"),
+                (Regex::new(r"(?i)<\s*/?\s*atem:[a-z0-9_:-]+(?:\s+[^>]*)?>").unwrap(), "[BLOCKED_TOOL_TAG]"),
+                (Regex::new(r"(?i)<\|(im_start|im_end|system|user|assistant|start_header_id|eot_id|eot|end|message|channel|call|return|thought)\|?>").unwrap(), "[BLOCKED_SPECIAL_TOKEN]"),
             ]
         });
 

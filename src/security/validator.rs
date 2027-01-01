@@ -188,7 +188,7 @@ impl SecurityValidator {
         })?;
 
         // First lexically normalize without allowing `..` to escape either `root` (for relative paths)
-        // or filesystem root (for absolute paths) — prevents Windows `C:\..\..` canonicalizing back to `C:\`.
+        // or filesystem root (for absolute paths) - prevents Windows `C:\..\..` canonicalizing back to `C:\`.
         let normalized_candidate = if target.is_relative() {
             let mut buf = canonical_root.clone();
             let mut rel_depth: usize = 0;

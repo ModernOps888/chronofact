@@ -19,6 +19,7 @@ use crate::cost::{CostTracker, TfidfToolRouter, ToolResponseCache};
 #[derive(Debug, Deserialize)]
 pub struct DossierQueryParams {
     pub query: Option<String>,
+    pub as_of: Option<String>,
 }
 
 pub struct AppState {
@@ -175,6 +176,14 @@ pub async fn save_entity(
     if !state.rate_limiter.acquire(1.0) {
         return Err((StatusCode::TOO_MANY_REQUESTS, "Rate limit exceeded".to_string()));
     }
+    if let Some(poison_rule) = ContentSanitizer::detect_semantic_memory_poison(&payload.definition)
+        .or_else(|| ContentSanitizer::detect_semantic_memory_poison(&payload.entity_name))
+    {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            format!("Memory anti-poisoning firewall blocked clean-label security contradiction: {poison_rule}"),
+        ));
+    }
     let safe_entity_name = state.sanitizer.sanitize_memory_field(&payload.entity_name, true);
     let safe_definition = state.sanitizer.sanitize_memory_field(&payload.definition, false);
     if safe_entity_name.is_empty() || safe_definition.is_empty() {
@@ -184,6 +193,11 @@ pub async fn save_entity(
         ));
     }
     let safe_entity_type = state.sanitizer.sanitize_memory_field(&payload.entity_type, true);
+    let supersedes_opt = payload
+        .supersedes
+        .as_deref()
+        .map(|s| state.sanitizer.sanitize_memory_field(s, true))
+        .filter(|s| !s.is_empty());
     let entity = ProjectEntity {
         id: format!(
             "{}:{}",
@@ -208,22 +222,29 @@ pub async fn save_entity(
     };
     let entity_id = entity.id.clone();
 
-    state
+    let superseded_count = state
         .memory
         .run_blocking(move |mem| {
-            mem.upsert_entity(&entity)?;
+            let sup = mem.upsert_entity_with_supersession(&entity, supersedes_opt.as_deref())?;
             let _ = mem.record_event(
                 "api-session",
                 "ENTITY_UPDATE",
                 &format!("Persisted invariant {}", safe_entity_name),
                 Some(&safe_definition),
             );
-            Ok(())
+            Ok(sup)
         })
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
-    Ok((StatusCode::OK, Json(json!({ "status": "persisted", "entity_id": entity_id }))))
+    Ok((
+        StatusCode::OK,
+        Json(json!({
+            "status": "persisted",
+            "entity_id": entity_id,
+            "superseded_count": superseded_count
+        })),
+    ))
 }
 
 pub async fn get_memory_graph(
@@ -244,14 +265,11 @@ pub async fn get_dossier(
     Query(params): Query<DossierQueryParams>,
 ) -> Result<impl IntoResponse, (StatusCode, String)> {
     let query_opt = params.query;
+    let as_of_opt = params.as_of;
     let dossier = state
         .memory
         .run_blocking(move |mem| {
-            if let Some(ref q) = query_opt {
-                mem.get_relevant_dossier(&project_id, q)
-            } else {
-                mem.get_dossier(&project_id)
-            }
+            mem.get_dossier_as_of(&project_id, query_opt.as_deref(), as_of_opt.as_deref())
         })
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;

@@ -41,8 +41,26 @@ impl HorizonCalculator {
         let safe_model_id = sanitize_horizon_field(&model.model_id, 128);
         let safe_display_name = sanitize_horizon_field(&model.display_name, 160);
         let safe_vendor = sanitize_horizon_field(&model.vendor, 128);
-        let safe_status = sanitize_horizon_field(&model.status, 160);
+        let mut safe_status = sanitize_horizon_field(&model.status, 160);
         let safe_notes = sanitize_horizon_field(&model.notes, 512);
+
+        // Dynamic EOL rollover: if status carries `(EOL YYYY-MM-DD)` and `current_date >= eol_date`,
+        // automatically promote `Retiring` to `Retired (End of Life YYYY-MM-DD)` without manual edits.
+        if safe_status.contains("Retiring") {
+            static EOL_DATE_RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+            let re = EOL_DATE_RE.get_or_init(|| {
+                regex::Regex::new(r"(?i)EOL\s+(\d{4}-\d{2}-\d{2})").unwrap()
+            });
+            if let Some(cap) = re.captures(&safe_status) {
+                if let Some(date_str) = cap.get(1).map(|m| m.as_str()) {
+                    if let Ok(eol_date) = NaiveDate::parse_from_str(date_str, "%Y-%m-%d") {
+                        if current_date >= eol_date {
+                            safe_status = format!("Retired (End of Life {})", date_str);
+                        }
+                    }
+                }
+            }
+        }
 
         let days_post_cutoff = (current_date - model.official_knowledge_cutoff).num_days();
         let days_post_freeze = (current_date - model.estimated_training_freeze).num_days();
@@ -170,7 +188,7 @@ impl HorizonCalculator {
                 DO NOT generate advice relying on retired models or frozen knowledge boundaries.\n\
                 </CRITICAL_OUTDATED_MODEL_ALERT>\n",
                 outdated_warnings.join("\n"),
-                recommended_replacement.as_deref().unwrap_or("Frontier Dec 2026 models (GPT-6.3 Astra, GPT-6.2 Sol, Claude Mythos 5.2, Opus 5.5, Gemini 4 Carbon, Grok 4.7)")
+                recommended_replacement.as_deref().unwrap_or("Current active frontier models (GPT-6.3 Astra, GPT-6.2 Sol, Claude Mythos 5.2, Opus 5.5, Gemini 4 Carbon, Grok 4.7)")
             )
         } else {
             String::new()

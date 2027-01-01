@@ -54,7 +54,7 @@ fn test_known_model_lookup_and_horizons() {
     assert!(mythos.is_frontier);
 
     let argon = registry.lookup("gemini-4-argon");
-    assert!(argon.status.contains("Retiring"));
+    assert!(argon.status.contains("Retired"));
     assert!(!argon.is_frontier);
 }
 

@@ -1,5 +1,24 @@
 use rusqlite::{params, Connection, Result};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+const MAX_TELEMETRY_QUERY_BYTES: usize = 2_048;
+const MAX_TELEMETRY_DIFF_BYTES: usize = 4_096;
+const MAX_TELEMETRY_TEXT_BYTES: usize = 8_192;
+const MAX_TELEMETRY_JSON_BYTES: usize = 16_384;
+
+/// Bounds persisted telemetry columns on a valid UTF-8 boundary so multi-kilobyte file audits
+/// cannot bloat SQLite pages, appending a 12-hex SHA-256 digest suffix whenever truncated.
+pub fn cap_telemetry_text(raw: &str, max_bytes: usize) -> String {
+    if raw.len() <= max_bytes {
+        return raw.to_string();
+    }
+    let mut hasher = Sha256::new();
+    hasher.update(raw.as_bytes());
+    let digest = format!("{:x}", hasher.finalize());
+    let cut = raw.floor_char_boundary(max_bytes);
+    format!("{}...[truncated {}B sha256={}]", &raw[..cut], raw.len(), &digest[..12])
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionEvent {
@@ -189,6 +208,7 @@ impl EpisodicLedger {
     }
 
     pub fn record_session(conn: &Connection, session: &SessionSummary) -> Result<()> {
+        let safe_summary = cap_telemetry_text(&session.summary, MAX_TELEMETRY_DIFF_BYTES);
         conn.execute(
             "INSERT INTO sessions (session_id, project_id, created_at, summary)
              VALUES (?1, ?2, ?3, ?4)
@@ -196,7 +216,7 @@ impl EpisodicLedger {
                  project_id = excluded.project_id,
                  created_at = excluded.created_at,
                  summary = excluded.summary;",
-            params![session.session_id, session.project_id, session.created_at, session.summary],
+            params![session.session_id, session.project_id, session.created_at, safe_summary],
         )?;
         Ok(())
     }
@@ -213,6 +233,8 @@ impl EpisodicLedger {
             .strip_prefix("mcp-session:")
             .filter(|s| !s.is_empty())
             .unwrap_or("antigravity-ide");
+        let bounded_desc = cap_telemetry_text(description, MAX_TELEMETRY_QUERY_BYTES);
+        let bounded_diff = context_diff.map(|d| cap_telemetry_text(d, MAX_TELEMETRY_DIFF_BYTES));
         // Auto-create parent session row so that INNER JOIN in get_recent_events_for_project resolves
         conn.execute(
             "INSERT OR IGNORE INTO sessions (session_id, project_id, created_at, summary)
@@ -222,12 +244,15 @@ impl EpisodicLedger {
         conn.execute(
             "INSERT INTO session_events (session_id, timestamp, event_type, description, context_diff)
              VALUES (?1, ?2, ?3, ?4, ?5);",
-            params![session_id, now, event_type, description, context_diff],
+            params![session_id, now, event_type, bounded_desc, bounded_diff],
         )?;
         Ok(conn.last_insert_rowid())
     }
 
     pub fn record_drift_event(conn: &Connection, event: &DriftEvent) -> Result<i64> {
+        let bounded_query = cap_telemetry_text(&event.query, MAX_TELEMETRY_QUERY_BYTES);
+        let bounded_topics = cap_telemetry_text(&event.outdated_topics_caught, MAX_TELEMETRY_QUERY_BYTES);
+        let bounded_truth = cap_telemetry_text(&event.ground_truth_retrieved, MAX_TELEMETRY_DIFF_BYTES);
         conn.execute(
             "INSERT INTO drift_events 
              (timestamp, project_id, model_id, query, days_post_freeze, temporal_risk_score, outdated_topics_caught, intervention_type, ground_truth_retrieved)
@@ -236,12 +261,12 @@ impl EpisodicLedger {
                 event.timestamp,
                 event.project_id,
                 event.model_id,
-                event.query,
+                bounded_query,
                 event.days_post_freeze,
                 event.temporal_risk_score,
-                event.outdated_topics_caught,
+                bounded_topics,
                 event.intervention_type,
-                event.ground_truth_retrieved
+                bounded_truth
             ],
         )?;
         Ok(conn.last_insert_rowid())
@@ -313,10 +338,11 @@ impl EpisodicLedger {
         cost_saved_usd: f64,
     ) -> Result<i64> {
         let now = chrono::Utc::now().to_rfc3339();
+        let bounded_query = cap_telemetry_text(query, MAX_TELEMETRY_QUERY_BYTES);
         conn.execute(
             "INSERT INTO cost_events (timestamp, query, pruned_tools, tokens_saved, cost_saved_usd)
              VALUES (?1, ?2, ?3, ?4, ?5);",
-            params![now, query, pruned_tools as i64, tokens_saved as i64, cost_saved_usd],
+            params![now, bounded_query, pruned_tools as i64, tokens_saved as i64, cost_saved_usd],
         )?;
         Ok(conn.last_insert_rowid())
     }
@@ -343,6 +369,12 @@ impl EpisodicLedger {
     }
 
     pub fn record_epistemic_trajectory(conn: &Connection, traj: &EpistemicTrajectory) -> Result<i64> {
+        let bounded_query = cap_telemetry_text(&traj.query, MAX_TELEMETRY_QUERY_BYTES);
+        let bounded_draft = cap_telemetry_text(&traj.draft_response, MAX_TELEMETRY_TEXT_BYTES);
+        let bounded_ver = cap_telemetry_text(&traj.verified_claims_json, MAX_TELEMETRY_JSON_BYTES);
+        let bounded_con = cap_telemetry_text(&traj.contradicted_claims_json, MAX_TELEMETRY_JSON_BYTES);
+        let bounded_unv = cap_telemetry_text(&traj.unverified_claims_json, MAX_TELEMETRY_JSON_BYTES);
+        let bounded_src = cap_telemetry_text(&traj.source_evidence_json, MAX_TELEMETRY_JSON_BYTES);
         conn.execute(
             "INSERT INTO epistemic_trajectories
              (timestamp, project_id, model_id, query, draft_response, verified_claims_json, contradicted_claims_json, unverified_claims_json, source_evidence_json, hallucination_risk_index, intervention_type)
@@ -351,12 +383,12 @@ impl EpisodicLedger {
                 traj.timestamp,
                 traj.project_id,
                 traj.model_id,
-                traj.query,
-                traj.draft_response,
-                traj.verified_claims_json,
-                traj.contradicted_claims_json,
-                traj.unverified_claims_json,
-                traj.source_evidence_json,
+                bounded_query,
+                bounded_draft,
+                bounded_ver,
+                bounded_con,
+                bounded_unv,
+                bounded_src,
                 traj.hallucination_risk_index,
                 traj.intervention_type,
             ],
@@ -397,6 +429,9 @@ impl EpisodicLedger {
     }
 
     pub fn record_post_training_pair(conn: &Connection, pair: &PostTrainingPair) -> Result<i64> {
+        let bounded_prompt = cap_telemetry_text(&pair.prompt, MAX_TELEMETRY_DIFF_BYTES);
+        let bounded_resp = cap_telemetry_text(&pair.response, MAX_TELEMETRY_DIFF_BYTES);
+        let bounded_ev = cap_telemetry_text(&pair.source_evidence, MAX_TELEMETRY_DIFF_BYTES);
         conn.execute(
             "INSERT INTO post_training_pairs
              (timestamp, project_id, prompt, response, label, kto_weight, source_evidence, reward_score)
@@ -404,11 +439,11 @@ impl EpisodicLedger {
             params![
                 pair.timestamp,
                 pair.project_id,
-                pair.prompt,
-                pair.response,
+                bounded_prompt,
+                bounded_resp,
                 pair.label,
                 pair.kto_weight,
-                pair.source_evidence,
+                bounded_ev,
                 pair.reward_score,
             ],
         )?;

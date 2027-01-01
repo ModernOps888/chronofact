@@ -313,14 +313,14 @@
     },
     {
       "model_id": "gemini-4-argon",
-      "display_name": "Gemini 4 Argon (Retiring 2026-12-15)",
+      "display_name": "Gemini 4 Argon (Retired)",
       "vendor": "Google DeepMind",
       "public_release_date": "2026-10-01",
       "estimated_training_freeze": "2026-07-15",
       "official_knowledge_cutoff": "2026-08-01",
       "is_frontier": false,
-      "status": "Retiring (EOL 2026-12-15)",
-      "notes": "Retiring December 15, 2026. Migrate defaults to Gemini 4 Carbon (gemini-4-carbon) or Gemini 4 Neon (gemini-4-neon).",
+      "status": "Retired (End of Life 2026-12-15)",
+      "notes": "Retired on December 15, 2026. Migrate defaults to Gemini 4 Carbon (gemini-4-carbon) or Gemini 4 Neon (gemini-4-neon).",
       "aliases": ["google/gemini-4-argon", "gemini-4.0-argon", "gemini4-argon", "gemini4argon", "argon"]
     },
     {

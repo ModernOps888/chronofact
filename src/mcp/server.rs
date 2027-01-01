@@ -1165,15 +1165,25 @@ impl McpServer {
                     return Err("Rate limit exceeded for chronofact_memory_save".to_string());
                 }
                 let field = |k: &str| effective_args.get(k).and_then(|v| v.as_str()).unwrap_or_default();
+                let raw_name = field("entity_name");
+                let raw_def = field("definition");
+                if let Some(poison_rule) = ContentSanitizer::detect_semantic_memory_poison(raw_def)
+                    .or_else(|| ContentSanitizer::detect_semantic_memory_poison(raw_name))
+                {
+                    return Err(format!(
+                        "Memory anti-poisoning firewall rejected clean-label security contradiction: {}",
+                        poison_rule
+                    ));
+                }
                 let project_id = field("project_id").trim().to_string();
-                let entity_name = self.sanitizer.sanitize_memory_field(field("entity_name"), true);
+                let entity_name = self.sanitizer.sanitize_memory_field(raw_name, true);
                 let entity_type_clean = self.sanitizer.sanitize_memory_field(field("entity_type"), true);
                 let entity_type = if entity_type_clean.is_empty() {
                     "ARCHITECTURE_RULE".to_string()
                 } else {
                     entity_type_clean
                 };
-                let definition = self.sanitizer.sanitize_memory_field(field("definition"), false);
+                let definition = self.sanitizer.sanitize_memory_field(raw_def, false);
                 if entity_name.is_empty() || definition.is_empty() {
                     return Err("entity_name and definition must be non-empty after sanitization".to_string());
                 }
@@ -1184,6 +1194,11 @@ impl McpServer {
                 } else {
                     version_clean
                 };
+                let supersedes_opt = effective_args
+                    .get("supersedes")
+                    .and_then(|v| v.as_str())
+                    .map(|s| self.sanitizer.sanitize_memory_field(s, true))
+                    .filter(|s| !s.is_empty());
 
                 let entity = ProjectEntity {
                     id: format!("{}:{}", project_id, entity_name.to_lowercase().replace(' ', "_")),
@@ -1197,21 +1212,27 @@ impl McpServer {
                 let saved_id = entity.id.clone();
 
                 let session_key = format!("mcp-session:{}", project_id);
-                self.memory
+                let superseded_count = self
+                    .memory
                     .run_blocking(move |mem| {
-                        mem.upsert_entity(&entity)?;
+                        let sup =
+                            mem.upsert_entity_with_supersession(&entity, supersedes_opt.as_deref())?;
                         let _ = mem.record_event(
                             &session_key,
                             "MEMORY_RECORD",
                             &format!("Updated entity '{}' ({})", entity_name, entity_type),
                             Some(&definition),
                         );
-                        Ok(())
+                        Ok(sup)
                     })
                     .await
                     .map_err(|e| e.to_string())?;
 
-                Ok(json!({ "status": "saved", "entity_id": saved_id }))
+                Ok(json!({
+                    "status": "saved",
+                    "entity_id": saved_id,
+                    "superseded_count": superseded_count
+                }))
             }
             "chronofact_memory_prune" => {
                 let max_rows = args
@@ -1278,14 +1299,11 @@ impl McpServer {
                     .ok_or("Missing project_id")?
                     .to_string();
                 let query = args.get("query").and_then(|v| v.as_str()).map(str::to_string);
+                let as_of = args.get("as_of").and_then(|v| v.as_str()).map(str::to_string);
                 let dossier = self
                     .memory
                     .run_blocking(move |mem| {
-                        if let Some(ref q) = query {
-                            mem.get_relevant_dossier(&project_id, q)
-                        } else {
-                            mem.get_dossier(&project_id)
-                        }
+                        mem.get_dossier_as_of(&project_id, query.as_deref(), as_of.as_deref())
                     })
                     .await
                     .map_err(|e| e.to_string())?;
@@ -1295,13 +1313,16 @@ impl McpServer {
                 let project_id = args.get("project_id").and_then(|v| v.as_str()).unwrap_or("default");
                 let model_id = args.get("model_id").and_then(|v| v.as_str()).unwrap_or("gpt-6.3-astra");
                 let query = args.get("query").and_then(|v| v.as_str()).ok_or("Missing query")?;
+                let as_of_opt = args.get("as_of").and_then(|v| v.as_str()).map(str::to_string);
 
-                // 1. Relevance-Gated Memory Dossier (Zero-Pollution)
+                // 1. Relevance-Gated Memory Dossier (Zero-Pollution + optional point-in-time as_of)
                 let proj_owned = project_id.to_string();
                 let query_owned = query.to_string();
                 let dossier = self
                     .memory
-                    .run_blocking(move |mem| mem.get_relevant_dossier(&proj_owned, &query_owned))
+                    .run_blocking(move |mem| {
+                        mem.get_dossier_as_of(&proj_owned, Some(&query_owned), as_of_opt.as_deref())
+                    })
                     .await
                     .map_err(|e| e.to_string())?;
 

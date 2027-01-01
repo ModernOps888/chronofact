@@ -11,7 +11,7 @@
       $p="$env:TEMP\chronofact-install.ps1"; irm https://github.com/ModernOps888/chronofact/releases/latest/download/install.ps1 -OutFile $p; powershell -ExecutionPolicy Bypass -File $p; Remove-Item $p -Force
 
     Optional environment overrides:
-      $env:CHRONOFACT_VERSION          = "v1.5.3"
+      $env:CHRONOFACT_VERSION          = "v1.5.4"
       $env:CHRONOFACT_INSTALL_DIR      = "$env:LOCALAPPDATA\chronofact\bin"
       $env:CHRONOFACT_ALLOW_UNVERIFIED = "1"
 #>

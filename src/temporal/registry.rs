@@ -956,7 +956,7 @@ mod tests {
             let h = reg.lookup(alias);
             assert_eq!(h.model_id, "gemini-4-argon", "failed alias: {}", alias);
             assert_eq!(h.vendor, "Google DeepMind");
-            assert!(h.status.contains("Retiring"));
+            assert!(h.status.contains("Retired"));
             assert!(!h.is_frontier);
         }
         for alias in &["gemini-4-carbon", "google/gemini-4-carbon", "gemini-4"] {

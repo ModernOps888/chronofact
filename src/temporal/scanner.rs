@@ -152,7 +152,7 @@ impl TemporalScanner {
             } else if matched_str.contains("llama") && (matched_str.contains("3.3") || matched_str.contains("3-3")) {
                 format!("'{}' is SUPERSEDED (Deprecated). Active successor: Llama 4 (llama-4).", mat.as_str())
             } else if matched_str.contains("argon") {
-                format!("'{}' is RETIRING Dec 15, 2026. Active successor: Gemini 4 Carbon (gemini-4-carbon) or Gemini 4 Neon.", mat.as_str())
+                format!("'{}' is RETIRED (EOL 2026-12-15). Active successor: Gemini 4 Carbon (gemini-4-carbon) or Gemini 4 Neon.", mat.as_str())
             } else if matched_str.contains("gemini") && matched_str.contains('2') {
                 format!("'{}' is RETIRED (EOL). Active successor: Gemini 4 Carbon / Gemini 4 Neon / Gemini 3.8 Flash.", mat.as_str())
             } else if matched_str.contains("grok") && (matched_str.contains('3') || matched_str.contains('2') || matched_str.contains('1')) {

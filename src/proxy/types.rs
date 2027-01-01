@@ -29,6 +29,8 @@ pub struct SaveEntityRequest {
     pub entity_type: String,
     pub definition: String,
     pub version: Option<String>,
+    #[serde(default)]
+    pub supersedes: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]

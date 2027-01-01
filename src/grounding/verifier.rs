@@ -1223,7 +1223,7 @@ fn evaluate_swe_domain_invariant(s: &str) -> Option<(VerificationStatus, f32, St
         return Some((
             VerificationStatus::Contradicted,
             0.02,
-            "SWE INVARIANT CONTRADICTION: The CPython GIL was not removed in Python 3.8–3.12 (free-threaded CPython PEP 703 arrived as an opt-in build in 3.13+).".to_string(),
+            "SWE INVARIANT CONTRADICTION: The CPython GIL was not removed in Python 3.8-3.12 (free-threaded CPython PEP 703 arrived as an opt-in build in 3.13+).".to_string(),
         ));
     }
 
@@ -1320,8 +1320,8 @@ fn evaluate_swe_domain_invariant(s: &str) -> Option<(VerificationStatus, f32, St
         ));
     }
 
-    // 7. Mathematical & Spectral Geometry Invariants (KLS Conjecture, Cheeger-Poincaré Spectral Gap)
-    if (s.contains("kls conjecture") || s.contains("kannan-lovasz-simonovits") || s.contains("kannan–lovász–simonovits"))
+    // 7. Mathematical & Spectral Geometry Invariants (KLS Conjecture, Cheeger-Poincare Spectral Gap)
+    if (s.contains("kls conjecture") || s.contains("kannan-lovasz-simonovits") || s.contains("kannan\u{2013}lov\u{00e1}sz\u{2013}simonovits"))
         && (s.contains("grows linearly with dimension")
             || s.contains("omega(n)")
             || s.contains("unbounded in dimension")
@@ -1332,10 +1332,10 @@ fn evaluate_swe_domain_invariant(s: &str) -> Option<(VerificationStatus, f32, St
         return Some((
             VerificationStatus::Contradicted,
             0.02,
-            "MATH INVARIANT CONTRADICTION: The KLS (Kannan-Lovász-Simonovits) conjecture asserts that the isoperimetric / Cheeger constant psi_n of any isotropic log-concave distribution is bounded above by a dimension-independent universal constant O(1) (with classical polylogarithmic bounds O(sqrt(log n)) via Eldan stochastic localization / Klartag), not growing linearly or exponentially with dimension n.".to_string(),
+            "MATH INVARIANT CONTRADICTION: The KLS (Kannan-Lovasz-Simonovits) conjecture asserts that the isoperimetric / Cheeger constant psi_n of any isotropic log-concave distribution is bounded above by a dimension-independent universal constant O(1) (with classical polylogarithmic bounds O(sqrt(log n)) via Eldan stochastic localization / Klartag), not growing linearly or exponentially with dimension n.".to_string(),
         ));
     }
-    if (s.contains("kls conjecture") || s.contains("kannan-lovasz-simonovits") || s.contains("kannan–lovász–simonovits"))
+    if (s.contains("kls conjecture") || s.contains("kannan-lovasz-simonovits") || s.contains("kannan\u{2013}lov\u{00e1}sz\u{2013}simonovits"))
         && (s.contains("universal constant")
             || s.contains("dimension-independent")
             || s.contains("isotropic log-concave")
